@@ -233,6 +233,14 @@ export class WebTransport {
     } catch {}
   }
 
+  // 切换视频或退出播放页时，立即通知 Service Worker 中止上一个视频的预取流并释放其解密块缓存，
+  // 避免移动端（尤其是 iOS Safari）连续切歌时积压大量上游请求和内存导致标签页崩溃重载。
+  abortBlob(url) {
+    if (typeof url !== 'string' || !url.startsWith('/b/')) return
+    const id = decodeURIComponent(url.slice(3).split('?')[0])
+    if (id) navigator.serviceWorker?.controller?.postMessage({ type: 'abort-blob', id })
+  }
+
   async blobToken(force) {
     if (!force && this.blobTok && this.blobTok.exp * 1000 - Date.now() > 5 * 60 * 1000) return this.blobTok.token
     const sess = await this.session()

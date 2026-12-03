@@ -454,7 +454,10 @@ async function featureTest(page, base, label) {
   await page.waitForSelector('.qinfo')
   const q1 = await page.$eval('.qinfo', (e) => e.textContent)
   ok(/1\/2/.test(q1), `${label}：随机播放显示队列位置（${q1.trim()}）`)
-  const firstId = await page.evaluate(() => location.hash.match(/play\/(\d+)/)[1])
+  const firstId = await page.evaluate(() => {
+    window.__vfVideoEl = document.querySelector('video')
+    return location.hash.match(/play\/(\d+)/)[1]
+  })
   await page.waitForFunction(() => document.querySelector('video')?.readyState >= 1, { timeout: 20000 })
   await page.$eval('video', (v) => (v.currentTime = v.duration - 1))
   const nextShown = await page.waitForSelector('.next-card', { timeout: 15000 }).then(() => true).catch(() => false)
@@ -467,6 +470,16 @@ async function featureTest(page, base, label) {
       .then(() => true)
       .catch(() => false)
     ok(moved, `${label}：切换到队列中的第 2 个视频`)
+    const reused = await page.evaluate(() => document.querySelector('video') === window.__vfVideoEl)
+    ok(reused, `${label}：随机切换下一个视频时复用同一个 video 元素`)
+    // 模拟 iOS Safari 标签页重载时地址回退到第一个随机视频：应自动恢复到当前播放位置而非回到第 1 个
+    const secondId = await page.evaluate(() => location.hash.match(/play\/(\d+)/)[1])
+    await page.goto(`${base}/#/play/${firstId}?queue=1`, { waitUntil: 'networkidle2' })
+    const resumedCur = await page
+      .waitForFunction((id) => location.hash.includes(`/play/${id}?`) && document.querySelector('.qinfo')?.textContent.includes('2/2'), { timeout: 10000 }, secondId)
+      .then(() => true)
+      .catch(() => false)
+    ok(resumedCur, `${label}：队列地址回退到队首时自动恢复当前进度（2/2）`)
   }
 
   // 旋转画面：R 顺时针 90°，宽高对调铺满屏幕；按视频记住角度，Shift+R 转回去

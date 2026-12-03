@@ -9,7 +9,7 @@ const routes = [
   { path: '/setup', component: () => import('./views/Setup.vue'), meta: { public: true, depth: 0 } },
   { path: '/library/:id', component: () => import('./views/Library.vue'), props: true, meta: { depth: 0 } },
   { path: '/item/:id', component: () => import('./views/Item.vue'), props: true, meta: { depth: 1 } },
-  { path: '/play/:id', component: () => import('./views/Player.vue'), props: true, meta: { fullscreen: true, depth: 2 } },
+  { path: '/play/:id', component: () => import('./views/Player.vue'), props: true, meta: { fullscreen: true, depth: 2, section: 'player' } },
   { path: '/search', component: () => import('./views/Search.vue'), meta: { depth: 0 } },
   { path: '/history', component: () => import('./views/History.vue'), meta: { depth: 0 } },
   { path: '/settings', component: () => import('./views/Settings.vue'), meta: { depth: 0 } },
@@ -62,6 +62,7 @@ const router = createRouter({
   routes,
   scrollBehavior(to, from, saved) {
     if (to.path === from.path) return false // 只改了查询参数（筛选条件）：保持位置
+    if (to.meta.section && to.meta.section === from.meta.section && to.meta.section === 'player') return false
     const target = saved || { top: 0 }
     return new Promise((resolve) => {
       scrollResolver = () => resolve(whenScrollable(target))

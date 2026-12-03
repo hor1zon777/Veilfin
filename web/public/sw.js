@@ -27,6 +27,11 @@ self.addEventListener('message', (e) => {
     cache.clear()
     tokenMemo = null
     for (const job of new Set(pending.values())) job.cancel()
+  } else if (e.data?.type === 'abort-blob' && typeof e.data.id === 'string') {
+    const id = e.data.id
+    for (const s of [...(streams.get(id) || [])]) s.close()
+    const prefix = id + ':'
+    for (const k of [...cache.keys()]) if (k.startsWith(prefix)) cache.delete(k)
   } else if (e.data?.type === 'claim') {
     e.waitUntil?.(self.clients.claim().catch(() => {}))
   }

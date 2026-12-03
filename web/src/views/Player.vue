@@ -1,14 +1,15 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { state, rpc, beacon, toastError, hlsLoader } from '../store.js'
+import { state, rpc, beacon, toastError, hlsLoader, abortBlob } from '../store.js'
 import { fmtTime, randomId } from '../util.js'
-import { queueAt } from '../queue.js'
+import { queueAt, setQueueCurrent, queueResumeId } from '../queue.js'
 import Icon from '../components/Icon.vue'
 
 const props = defineProps({ id: String })
 const router = useRouter()
 const route = useRoute()
+const curId = ref(Number(props.id))
 
 const root = ref(null)
 const video = ref(null)
@@ -40,8 +41,8 @@ const queue = ref(null) // 播放队列（随机播放）中的位置 { label, i
 const resumed = ref(0) // 自动续播的起点（秒），用于显示“从头播放”提示
 // 画面旋转角度：一直累加（可以超过 360°），这样每次都朝同一方向转，动画不会倒着绕回去。
 // 按视频记在本机，竖拍 / 方向录错的视频转一次以后都保持。
-const ROT_KEY = `vf.rot.${props.id}`
-const rot = ref(Number(localStorage.getItem(ROT_KEY)) || 0)
+const rotKey = () => `vf.rot.${curId.value}`
+const rot = ref(Number(localStorage.getItem(rotKey())) || 0)
 const sideways = computed(() => Math.abs(rot.value / 90) % 2 === 1)
 let resumeTimer = null
 let bubbleSeq = 0
@@ -51,34 +52,104 @@ function showBubble(icon, text) {
   showBubble.t = setTimeout(() => (bubble.value = null), 600)
 }
 
-const psid = randomId()
+let psid = randomId()
+let loadSeq = 0
+let activeVideoUrl = '' // 当前原画视频的 /b/... 地址，切歌或退出时通知 Service Worker 立即中止预取并释放缓存
 const prevTitle = document.title // 离开播放页时恢复
 let hideTimer = null
 let reportTimer = null
 let countdownTimer = null
 let lastReport = 0
 
+// 连续点击“下一个”时节流同步地址栏 URL：iOS Safari 对 history.replaceState 有 30 秒 100 次的硬限制，
+// 高频调用会触发 SecurityError 及 WebKit 历史状态错乱（刷新或重载后回退到第一个随机视频）。
+const URL_SYNC_MS = 450
+let lastUrlSync = 0
+let urlSyncTimer = null
+let pendingUrlTarget = null
+const ownUrlTargets = new Set()
+
+function cancelUrlSync() {
+  clearTimeout(urlSyncTimer)
+  urlSyncTimer = null
+  pendingUrlTarget = null
+}
+function flushUrlSync() {
+  urlSyncTimer = null
+  const target = pendingUrlTarget
+  pendingUrlTarget = null
+  if (!target) return
+  lastUrlSync = Date.now()
+  const wantPath = `/play/${target.id}`
+  const wantQueue = target.inQueue ? '1' : undefined
+  if (route.path === wantPath && (route.query.queue || undefined) === wantQueue) return
+  ownUrlTargets.add(wantPath)
+  router.replace({ path: wantPath, query: target.inQueue ? { queue: '1' } : {} }).catch(() => {
+    ownUrlTargets.delete(wantPath)
+  })
+}
+function syncUrl(id, inQueue, immediate = false) {
+  pendingUrlTarget = { id, inQueue }
+  const wait = immediate ? 0 : lastUrlSync + URL_SYNC_MS - Date.now()
+  if (wait <= 0) {
+    clearTimeout(urlSyncTimer)
+    flushUrlSync()
+  } else if (!urlSyncTimer) {
+    urlSyncTimer = setTimeout(flushUrlSync, wait)
+  }
+}
+
 const pct = computed(() => (dur.value ? (cur.value / dur.value) * 100 : 0))
 const trick = computed(() => data.value?.trickplay)
+const hasNext = computed(() => !!(data.value?.next || queue.value?.rest?.length))
+const nextTitle = computed(() => (data.value?.next ? '下一个：' + data.value.next.title : '下一个'))
 
-async function load() {
-  try {
-    queue.value = route.query.queue ? queueAt(props.id) : null
-    const p = { id: Number(props.id) }
-    if (queue.value) p.queue = queue.value.rest
-    data.value = await rpc('play.open', p)
-    // 管理后台可以设置播放时不把标签页标题改成视频名称
-    if (!state.me?.keepPageTitle) document.title = data.value.item.title
-    const d = data.value.item.duration
-    if (d) dur.value = d
-  } catch (e) {
-    err.value = e.message
+async function load(id = curId.value, inQueue = !!route.query.queue, startQueryT = undefined) {
+  const lseq = ++loadSeq
+  let target = Number(id)
+  let qInfo = inQueue ? queueAt(target) : null
+  queue.value = qInfo
+  if (qInfo) setQueueCurrent(target)
+  let opened = null
+  // 连续快速切歌时，如果命中了刚被删除或无权访问的条目，顺延尝试队列中的下一个（最多 50 个）
+  for (let tries = 0; tries < 50; tries++) {
+    const p = { id: target }
+    if (qInfo) p.queue = qInfo.rest
+    try {
+      opened = await rpc('play.open', p)
+      break
+    } catch (e) {
+      if (lseq !== loadSeq) return
+      if (qInfo && (e.code === 'not_found' || e.code === 'locked') && qInfo.rest.length) {
+        target = qInfo.rest[0]
+        curId.value = target
+        rot.value = Number(localStorage.getItem(rotKey())) || 0
+        qInfo = queueAt(target)
+        queue.value = qInfo
+        if (qInfo) setQueueCurrent(target)
+        syncUrl(target, true)
+        continue
+      }
+      err.value = e.message
+      waiting.value = false
+      return
+    }
+  }
+  if (lseq !== loadSeq) return
+  if (!opened) {
+    err.value = '没有可以播放的视频'
+    waiting.value = false
     return
   }
+  data.value = opened
+  // 管理后台可以设置播放时不把标签页标题改成视频名称
+  if (!state.me?.keepPageTitle) document.title = opened.item.title
+  const d = opened.item.duration
+  if (d) dur.value = d
   // 起点：链接里指定了 t（包括 t=0 表示从头播放）就用它，否则从上次看到的位置继续
-  const it = data.value.item
-  const auto = route.query.t === undefined
-  let t = auto ? it.position || 0 : Number(route.query.t) || 0
+  const it = opened.item
+  const auto = startQueryT === undefined
+  let t = auto ? it.position || 0 : Number(startQueryT) || 0
   if (!(t > 0 && (!it.duration || t < it.duration - 5))) t = 0
   if (t > 0 && auto) {
     resumed.value = t
@@ -86,10 +157,12 @@ async function load() {
     resumeTimer = setTimeout(() => (resumed.value = 0), 7000)
   }
   await nextTick() // 等 <video> 渲染出来
+  if (lseq !== loadSeq) return
   const q = pickQuality(localStorage.getItem(QUALITY_KEY) || 'orig')
   try {
     await setSource(q, t, true)
   } catch (e) {
+    if (lseq !== loadSeq) return
     // 转码不可用（例如服务端关闭了转码或已满）：退回原画
     if (q !== 'orig') {
       showFlash(e.message)
@@ -155,8 +228,14 @@ async function setSource(q, t, play) {
   quality.value = q
   if (q === 'orig') {
     v.disableRemotePlayback = false
+    if (activeVideoUrl && activeVideoUrl !== data.value.video) abortBlob(activeVideoUrl)
+    activeVideoUrl = data.value.video
     v.src = data.value.video
     return
+  }
+  if (activeVideoUrl) {
+    abortBlob(activeVideoUrl)
+    activeVideoUrl = ''
   }
   waiting.value = true
   const r = await rpc('play.transcode', { id: data.value.item.id, quality: q, start: t, psid })
@@ -320,8 +399,8 @@ function onError() {
 function rotate(dir = 1) {
   rot.value += dir * 90
   const norm = ((rot.value % 360) + 360) % 360
-  if (norm) localStorage.setItem(ROT_KEY, norm)
-  else localStorage.removeItem(ROT_KEY)
+  if (norm) localStorage.setItem(rotKey(), norm)
+  else localStorage.removeItem(rotKey())
   showFlash(norm ? `旋转 ${norm}°` : '恢复原始方向')
 }
 
@@ -535,33 +614,45 @@ let spriteWant = -1
 let spriteAbort = null
 let spriteTimer = null
 let spriteList = [] // 创建过的 blob: URL，离开页面时释放
+function resetSprites() {
+  clearTimeout(spriteTimer)
+  spriteTimer = null
+  spriteAbort?.abort()
+  spriteAbort = null
+  for (const u of spriteList) if (u) URL.revokeObjectURL(u)
+  spriteList = []
+  spriteUrls.value = []
+  spriteStarted = false
+  spriteWant = -1
+}
 async function loadSprites() {
   const tp = trick.value
   if (spriteStarted || !tp?.sprites?.length) return
   spriteStarted = true
   clearTimeout(spriteTimer)
-  spriteAbort = new AbortController()
+  const abort = (spriteAbort = new AbortController())
   const urls = new Array(tp.sprites.length).fill(null)
   spriteList = urls
   try {
     for (;;) {
       const k = spriteWant >= 0 && !urls[spriteWant] ? spriteWant : urls.findIndex((u) => !u)
       if (k < 0) break
-      const res = await fetch(tp.sprites[k], { signal: spriteAbort.signal })
+      const res = await fetch(tp.sprites[k], { signal: abort.signal })
       if (!res.ok) throw new Error('HTTP ' + res.status)
       const blob = await res.blob()
-      if (spriteAbort.signal.aborted) break
+      if (abort.signal.aborted) break
       urls[k] = URL.createObjectURL(blob)
       // 先解码一次，第一次显示时不闪
       const img = new Image()
       img.src = urls[k]
       await img.decode().catch(() => {})
+      if (abort.signal.aborted) break
       spriteUrls.value = urls.slice()
     }
   } catch {
     // 预载失败（例如离开页面）：悬停时退回直接引用原地址
   }
-  spriteUrls.value = urls.slice()
+  if (!abort.signal.aborted) spriteUrls.value = urls.slice()
 }
 function onPlayingOnce() {
   waiting.value = false
@@ -645,15 +736,77 @@ function onKey(e) {
   poke()
 }
 
+function stopDrag() {
+  if (!dragging.value) return
+  dragging.value = false
+  dragId = null
+  window.removeEventListener('pointermove', onBarDrag)
+  window.removeEventListener('pointerup', onBarUp)
+  window.removeEventListener('pointercancel', onBarUp)
+}
+
+function resetMedia() {
+  srcSeq++
+  stopTranscode()
+  if (activeVideoUrl) {
+    abortBlob(activeVideoUrl)
+    activeVideoUrl = ''
+  }
+  const v = video.value
+  if (v) {
+    v.pause()
+    v.removeAttribute('src')
+  }
+}
+
+// 复用同一个播放页和 <video> 元素切换到下一个视频：
+// 避免 iOS Safari 反复创建销毁 <video> 引发硬件解码器 / 内存泄漏导致标签页崩溃重载。
+function switchTo(id, inQueue, startQueryT = undefined) {
+  report(true)
+  clearInterval(countdownTimer)
+  countdownTimer = null
+  clearTimeout(resumeTimer)
+  stopDrag()
+  resetMedia()
+  resetSprites()
+  curId.value = Number(id)
+  psid = randomId()
+  lastReport = 0
+  data.value = null
+  err.value = ''
+  playing.value = false
+  waiting.value = true
+  cur.value = 0
+  dur.value = 0
+  buffered.value = []
+  menu.value = ''
+  subIndex.value = -1
+  hover.value = null
+  ended.value = false
+  countdown.value = 0
+  resumed.value = 0
+  hlsRetried = false
+  mediaRecovered = false
+  rot.value = Number(localStorage.getItem(rotKey())) || 0
+  poke()
+  load(curId.value, inQueue, startQueryT)
+}
+
 function back() {
   report()
+  cancelUrlSync()
   if (window.history.state?.back) router.back()
-  else router.replace(`/item/${props.id}`)
+  else router.replace(`/item/${curId.value}`)
 }
 function playNext() {
   clearInterval(countdownTimer)
   countdownTimer = null
-  if (data.value?.next) router.replace({ path: `/play/${data.value.next.id}`, query: queue.value ? { queue: '1' } : {} })
+  const nextId = data.value?.next?.id || queue.value?.rest?.[0]
+  if (!nextId) return
+  const inQueue = !!queue.value
+  if (inQueue) setQueueCurrent(nextId)
+  syncUrl(nextId, inQueue)
+  switchTo(nextId, inQueue)
 }
 function cancelNext() {
   clearInterval(countdownTimer)
@@ -663,10 +816,22 @@ function cancelNext() {
 function onUnload() {
   report(true)
   stopTranscode()
+  if (activeVideoUrl) abortBlob(activeVideoUrl)
 }
 
 onMounted(() => {
-  load()
+  const inQueue = !!route.query.queue
+  let startId = Number(props.id)
+  if (inQueue) {
+    const resumedId = queueResumeId(startId)
+    if (resumedId !== startId) {
+      startId = resumedId
+      curId.value = startId
+      rot.value = Number(localStorage.getItem(rotKey())) || 0
+      syncUrl(startId, true, true)
+    }
+  }
+  load(startId, inQueue, route.query.t)
   document.addEventListener('keydown', onKey)
   document.addEventListener('fullscreenchange', onFsChange)
   window.addEventListener('pagehide', onUnload)
@@ -674,34 +839,44 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   report(true)
-  srcSeq++ // 正在创建的转码会话创建完立即关闭
-  stopTranscode()
+  loadSeq++
+  cancelUrlSync()
+  ownUrlTargets.clear()
+  stopDrag()
+  resetMedia()
   document.removeEventListener('keydown', onKey)
   document.removeEventListener('fullscreenchange', onFsChange)
   window.removeEventListener('pagehide', onUnload)
-  window.removeEventListener('pointermove', onBarDrag)
-  window.removeEventListener('pointerup', onBarUp)
-  window.removeEventListener('pointercancel', onBarUp)
   clearInterval(reportTimer)
   clearInterval(countdownTimer)
   clearTimeout(hideTimer)
   clearTimeout(resumeTimer)
-  clearTimeout(spriteTimer)
-  spriteAbort?.abort()
+  resetSprites()
   spriteStarted = true // 卸载后不再开始预载
-  for (const u of spriteList) if (u) URL.revokeObjectURL(u)
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
   if (video.value?.webkitDisplayingFullscreen) video.value.webkitExitFullscreen()
   leaveNativeFullscreen()
   document.title = prevTitle
 })
+watch(
+  () => [props.id, route.query.queue, route.query.t],
+  ([id, q, t], [oldId, oldQ, oldT]) => {
+    if (!route.path.startsWith('/play/')) return
+    if (ownUrlTargets.delete(route.path)) return
+    const n = Number(id)
+    if (n === curId.value && q === oldQ && t === oldT) return
+    const inQueue = !!q
+    const target = inQueue ? queueResumeId(n) : n
+    if (inQueue && target !== n) syncUrl(target, true, true)
+    switchTo(target, inQueue, t)
+  },
+)
 watch(menu, (m) => m && (showUI.value = true))
 </script>
 
 <template>
   <div ref="root" class="player" :class="{ 'hide-ui': !showUI, mobile }" @mousemove="poke" @touchstart.passive="onTouch">
     <video
-      v-if="data"
       ref="video"
       :class="{ sideways }"
       :style="{ '--rot': rot + 'deg' }"
@@ -722,7 +897,7 @@ watch(menu, (m) => m && (showUI.value = true))
       @webkitbeginfullscreen="onWebkitBegin"
       @webkitendfullscreen="onWebkitEnd"
     >
-      <track v-for="(s, i) in data.subtitles" :key="i" kind="subtitles" :src="s.src" :srclang="s.lang || 'und'" :label="s.label" />
+      <track v-for="(s, i) in data?.subtitles || []" :key="`${curId}-${i}`" kind="subtitles" :src="s.src" :srclang="s.lang || 'und'" :label="s.label" />
     </video>
 
     <Transition name="fade">
@@ -809,7 +984,7 @@ watch(menu, (m) => m && (showUI.value = true))
           </button>
           <button class="icon-btn" title="前进 10 秒 (→)" @click="skip(10)"><Icon name="forward" /></button>
         </template>
-        <button v-if="data?.next" class="icon-btn" :title="'下一个：' + data.next.title" @click="playNext"><Icon name="next" /></button>
+        <button v-if="hasNext" class="icon-btn" :title="nextTitle" @click="playNext"><Icon name="next" /></button>
         <template v-if="!mobile">
           <div class="time">{{ fmtTime(cur) }} / {{ fmtTime(dur) }}</div>
           <div class="spacer" />

@@ -77,6 +77,10 @@ export function hlsLoader(Base) {
   return transport?.hlsLoader?.(Base)
 }
 
+export function abortBlob(url) {
+  transport?.abortBlob?.(url)
+}
+
 export function toast(msg, kind = 'info') {
   const id = Math.random()
   state.toasts.push({ id, msg, kind })

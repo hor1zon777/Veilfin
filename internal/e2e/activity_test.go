@@ -9,6 +9,52 @@ import (
 	"veilfin/internal/library"
 )
 
+func TestLuckyLoginIPPreview(t *testing.T) {
+	e := newEnv(t)
+	origin := e.cdn.next
+	e.cdn.next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.RemoteAddr = "192.168.1.1:8097"
+		r.Header.Set("X-Real-IP", "192.168.1.1")
+		r.Header.Set("X-Forwarded-For", "203.0.113.8, 192.0.2.50")
+		r.Header.Set("X-Visitor-IP", "203.0.113.8")
+		origin.ServeHTTP(w, r)
+	})
+	admin := e.setupAdmin()
+	var viewer struct{ ID int64 }
+	admin.must("admin.users.create", map[string]string{"username": "viewer", "password": "viewer-pass"}, &viewer)
+	const method = "admin.settings.testLoginIP"
+	admin.expectCode(method, map[string]string{"trustedProxies": "bad"}, "bad_request")
+	admin.expectCode(method, map[string]string{"clientIPHeader": "bad header"}, "bad_request")
+	for _, tc := range []struct{ proxies, header, want, source string }{
+		{"", "auto", "192.168.1.1", ""},
+		{"192.168.1.1", "auto", "192.0.2.50", "X-Forwarded-For"},
+		{"192.168.1.1,192.0.2.50", "auto", "203.0.113.8", "X-Forwarded-For"},
+		{"192.168.1.1", "X-Visitor-IP", "203.0.113.8", "X-Visitor-IP"},
+	} {
+		var check struct {
+			Result struct {
+				IP, Peer, Source string
+				Trusted          bool
+			}
+			ForwardedFor []string
+			RealIP       string
+		}
+		admin.must(method, map[string]string{"trustedProxies": tc.proxies, "clientIPHeader": tc.header}, &check)
+		if check.Result.IP != tc.want || check.Result.Source != tc.source || check.Result.Trusted != (tc.proxies != "") ||
+			check.Result.Peer != "192.168.1.1" || check.RealIP != "192.168.1.1" || len(check.ForwardedFor) != 2 {
+			t.Fatalf("检测 %v 得到 %+v", tc, check)
+		}
+	}
+	user := e.newClient()
+	user.must("auth.login", map[string]string{"username": "viewer", "password": "viewer-pass"}, nil)
+	user.expectCode(method, nil, "forbidden")
+	var history struct{ Items []db.LoginEvent }
+	admin.must("admin.users.logins", viewer, &history)
+	if len(history.Items) != 1 || history.Items[0].IP != "192.168.1.1" {
+		t.Fatalf("预览改变了登录配置: %+v", history)
+	}
+}
+
 func TestLoginHistoryThroughCDN(t *testing.T) {
 	e := newEnv(t)
 	origin := e.cdn.next

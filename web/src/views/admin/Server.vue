@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { state, rpc, toast, toastError, connectionStatus } from '../../store.js'
 import CopyField from '../../components/CopyField.vue'
 
@@ -15,6 +15,8 @@ const scanMode = ref('off')
 const scanEvery = ref(6)
 const scanAt = ref('03:00')
 const ipPresets = ref([])
+// 华为云需要手动设置回源头，不把自定义头加入全局自动识别列表。
+const huaweiHeader = 'X-Visitor-IP'
 const ipMode = ref('')
 const customHeader = ref('')
 const startupProxies = ref('')
@@ -22,6 +24,24 @@ const proxies = computed({
   get: () => s.value?.trustedProxies ?? startupProxies.value,
   set: (value) => { s.value.trustedProxies = value },
 })
+const ipHeader = computed(() => ipMode.value === 'custom' ? customHeader.value.trim() : ipMode.value)
+const ipCheck = ref(null)
+const checkingIP = ref(false)
+watch([proxies, ipHeader], () => { ipCheck.value = null })
+
+async function testLoginIP() {
+  const params = { trustedProxies: proxies.value, clientIPHeader: ipHeader.value }
+  checkingIP.value = true
+  ipCheck.value = null
+  try {
+    const check = await rpc('admin.settings.testLoginIP', params)
+    if (proxies.value === params.trustedProxies && ipHeader.value === params.clientIPHeader) ipCheck.value = check
+  } catch (e) {
+    toastError(e)
+  } finally {
+    checkingIP.value = false
+  }
+}
 
 function syncIPMode() {
   const header = s.value.clientIPHeader || ''
@@ -45,7 +65,9 @@ onMounted(async () => {
   try {
     const r = await rpc('admin.settings.get')
     s.value = r.settings
-    ipPresets.value = r.clientIPPresets || []
+    if (r.clientIPPresets?.length) {
+      ipPresets.value = [...r.clientIPPresets, { provider: '华为云 CDN + Lucky（需设置回源）', header: huaweiHeader }]
+    }
     startupProxies.value = r.defaultTrustedProxies || ''
     syncIPMode()
     serverZone.value = r.serverZone
@@ -66,7 +88,7 @@ async function save() {
   try {
     s.value = await rpc('admin.settings.set', {
       ...s.value,
-      clientIPHeader: ipMode.value === 'custom' ? customHeader.value.trim() : ipMode.value,
+      clientIPHeader: ipHeader.value,
       scanIntervalHours: scanMode.value === 'hours' ? scanEvery.value : 0,
       scanIntervalMinutes: scanMode.value === 'minutes' ? scanEvery.value : 0,
       scanDailyAt: scanMode.value === 'daily' ? scanAt.value : '',
@@ -209,7 +231,8 @@ async function save() {
             <option v-for="p in ipPresets" :key="p.header" :value="p.header">{{ p.provider }} · {{ p.header }}</option>
             <option value="custom">自定义请求头</option>
           </select>
-          <span v-if="ipMode === 'auto'" class="hint">按下拉列表的顺序取第一个有效地址。只有上游会清理外部传入的同名头时才使用自动识别。多层 CDN 建议直接选择最外层写入的头。</span>
+          <span v-if="ipMode === 'auto'" class="hint">按列表顺序读取有效地址。X-Real-IP 与直连地址相同时，改查代理链。仅在上游会清理外部同名头时使用。</span>
+          <span v-else-if="ipMode === huaweiHeader" class="hint">请在华为云 CDN 的「回源配置 → 回源请求头」中选择「设置」，名称填 <code>X-Visitor-IP</code>，值填 <code>${remote_addr}</code>。Lucky 保留该头，并确保仅接受可信 CDN 的回源请求。</span>
           <span v-else-if="!ipMode" class="hint">从右向左跳过可信代理，取第一个不在可信列表内的地址。多层部署时，请把各层可信代理都填入上方列表。</span>
         </div>
         <div v-if="ipMode === 'custom'" class="field">
@@ -217,8 +240,25 @@ async function save() {
           <input id="custom-ip-header" v-model="customHeader" class="input" placeholder="例如 X-Visitor-IP" spellcheck="false" autocomplete="off"
             required maxlength="128" pattern="[A-Za-z0-9_\-]+" title="只填写一个头名，可包含字母、数字、连字符和下划线" />
         </div>
-        <p v-if="!proxies.trim()" class="hint warn">未设置信任的代理，只会记录直连 IP。</p>
+        <p v-if="!proxies.trim()" class="hint warn">未设置信任的代理，只会记录直连 IP。若使用 Lucky，先检测并核对下方的直连地址是否属于你的反代。</p>
         <p v-else class="hint">保存后对新登录立即生效。指定的透传头缺失、重复或无效时，回退到 X-Forwarded-For 代理链。</p>
+        <div class="row ip-test">
+          <button type="button" class="btn" :disabled="checkingIP || (ipMode === 'custom' && !ipHeader)" @click="testLoginIP">{{ checkingIP ? '检测中…' : '检测当前请求' }}</button>
+          <span class="hint">使用上方配置预览，不会保存。请通过实际的 CDN 域名访问。</span>
+        </div>
+        <div v-if="ipCheck" class="ip-result" role="status">
+          <dl>
+            <dt>预计记录 IP</dt><dd><b>{{ ipCheck.result.ip || '未知' }}</b> · {{ ipCheck.result.source || '直连地址' }}</dd>
+            <dt>直连地址</dt><dd>{{ ipCheck.result.peer || '未知' }}（{{ ipCheck.result.trusted ? '已信任' : '未信任' }}）</dd>
+            <dt>X-Forwarded-For</dt><dd>{{ ipCheck.forwardedFor.join(' → ') || '未收到' }}</dd>
+            <dt>X-Real-IP</dt><dd>{{ ipCheck.realIP || '未收到有效地址' }}</dd>
+          </dl>
+          <p v-if="!ipCheck.result.trusted" class="hint warn">直连地址不在可信列表内，透传头未被采用。仅在确认该地址属于反代后，将它填入上方列表并重新检测。</p>
+          <p v-else-if="ipHeader === huaweiHeader && ipCheck.result.source !== huaweiHeader" class="hint warn">没有收到有效的 X-Visitor-IP。请确认华为云回源配置已生效，并检查 Lucky 是否保留了该头。</p>
+          <p v-else-if="!ipCheck.result.source" class="hint warn">未取得有效的透传地址。请检查反代是否保留了 CDN 发来的请求头。</p>
+          <p v-else-if="ipCheck.result.source === 'X-Real-IP'" class="hint">如果这里显示的是华为云节点 IP，请配置并选择「华为云 CDN + Lucky」后再检测。</p>
+          <p v-else-if="ipCheck.result.source === 'X-Forwarded-For' && ipCheck.forwardedFor.length > 1" class="hint">若结果仍为 CDN 节点，请核对代理链中的可信节点，或使用由 CDN 覆盖写入的专用头。</p>
+        </div>
       </section>
 
       <section class="card-panel d6">
@@ -240,6 +280,13 @@ async function save() {
 #login-ip, #login-ip .field, #ip-mode { min-width: 0; }
 #login-ip .hint { margin: 0; overflow-wrap: anywhere; }
 .restore-proxies { justify-self: start; color: var(--accent); font-size: 13px; }
+.ip-test { margin-top: 12px; }
+.ip-result { margin-top: 12px; padding: 14px; background: var(--bg2); border-radius: 10px; font-size: 13px; }
+.ip-result dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 14px; }
+.ip-result dt { color: var(--muted); }
+.ip-result dd { margin: 0; overflow-wrap: anywhere; }
+.ip-result b { color: var(--accent); }
+#login-ip .ip-result .hint { margin-top: 10px; }
 h2 { font-size: 16px; margin-bottom: 14px; }
 .short { max-width: 200px; }
 .interval { width: 96px; }

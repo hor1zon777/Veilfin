@@ -805,9 +805,22 @@ try {
       await page.type('#scan .interval', '15')
       const presets = await page.$$eval('#ip-mode option', (options) => options.map(o => o.value))
       ok(['auto', 'CF-Connecting-IP', 'EO-Connecting-IP', 'Ali-Cdn-Real-Ip', 'CloudFront-Viewer-Address', 'custom'].every(h => presets.includes(h)), '服务器设置提供内置 CDN 透传头和自定义选项')
+      await page.click('.ip-test button')
+      await page.waitForSelector('.ip-result')
+      ok(await page.$eval('.ip-result', el => el.textContent.includes('未信任') && el.textContent.includes('127.0.0.1')), '未配置可信代理时，检测结果提示直连来源')
       await page.type('#trusted-proxies', '127.0.0.1,::1')
+      ok(!(await page.$('.ip-result')), '修改代理列表后清除旧检测结果')
+      await page.select('#ip-mode', 'X-Visitor-IP')
+      await page.click('.ip-test button')
+      await page.waitForSelector('.ip-result')
+      ok(await page.$eval('#login-ip', el => el.textContent.includes('${remote_addr}') && el.textContent.includes('没有收到有效的 X-Visitor-IP')), '华为云与 Lucky 预设提示配置回源头')
+      await page.$eval('#login-ip', el => el.scrollIntoView({block: 'center'}))
+      await shot(page, 'admin-lucky-preview')
       await page.select('#ip-mode', 'custom')
-      await page.type('#custom-ip-header', 'X-Visitor-IP')
+      await page.type('#custom-ip-header', 'X-Origin-Viewer')
+      await page.click('.ip-test button')
+      await page.waitForSelector('.ip-result')
+      ok(await page.$eval('.ip-result', el => el.textContent.includes('已信任') && el.textContent.includes('未取得有效的透传地址')), '检测采用尚未保存的代理配置')
       await page.$eval('#login-ip', el => el.scrollIntoView({block: 'center'}))
       await shot(page, 'admin-login-ip')
       await page.click('form.settings .actions button')
@@ -816,7 +829,7 @@ try {
       await page.waitForSelector('#scan .interval')
       ok((await scanConfig()) === 'minutes:15', '保存后重新加载仍按 15 分钟间隔扫描')
       ok(await page.$eval('#login-ip', el => el.querySelector('#trusted-proxies').value === '127.0.0.1,::1' &&
-        el.querySelector('#ip-mode').value === 'custom' && el.querySelector('#custom-ip-header').value.toLowerCase() === 'x-visitor-ip'),
+        el.querySelector('#ip-mode').value === 'custom' && el.querySelector('#custom-ip-header').value.toLowerCase() === 'x-origin-viewer'),
         '可信代理和自定义透传头保存后重新加载仍生效')
     }
     if (name === 'settings') {

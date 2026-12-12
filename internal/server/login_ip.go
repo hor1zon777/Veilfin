@@ -110,25 +110,49 @@ func singleHeaderIP(r *http.Request, header string) netip.Addr {
 	return forwardedIP(values[0])
 }
 
+func (s *Server) loginProxies(raw *string) (proxyList, error) {
+	if raw == nil {
+		return s.proxies, nil
+	}
+	return parseProxies(*raw)
+}
+
+type loginIPResult struct {
+	Peer    string `json:"peer"`
+	Trusted bool   `json:"trusted"`
+	IP      string `json:"ip"`
+	Source  string `json:"source"`
+}
+
 func (proxies proxyList) loginIP(r *http.Request, header string) string {
+	return proxies.resolveLoginIP(r, header).IP
+}
+
+// 登录入库与后台检测共用取址规则。来源为空表示使用直连地址。
+func (proxies proxyList) resolveLoginIP(r *http.Request, header string) loginIPResult {
 	ip := parseLoginIP(r.RemoteAddr)
 	if !ip.IsValid() {
-		return ""
+		return loginIPResult{}
 	}
-	if !proxies.trusted(ip) {
-		return ip.String()
+	result := loginIPResult{Peer: ip.String(), IP: ip.String(), Trusted: proxies.trusted(ip)}
+	if !result.Trusted {
+		return result
 	}
 	// CDN 可在边缘写入访客地址，而后续反代可能只在 XFF 中保留 CDN 节点。
 	// 仅在管理员选择自动识别时才尝试其他厂商的头。
 	if header == "auto" {
 		for _, preset := range clientIPPresets {
-			if visitor := singleHeaderIP(r, preset.Header); visitor.IsValid() {
-				return visitor.String()
+			visitor := singleHeaderIP(r, preset.Header)
+			// 路由器上的反代有时把自己的地址写进 X-Real-IP，此时继续解析原始代理链。
+			if visitor.IsValid() && !(preset.Header == "X-Real-IP" && visitor == ip) {
+				result.IP, result.Source = visitor.String(), preset.Header
+				return result
 			}
 		}
 	} else if header != "" {
 		if visitor := singleHeaderIP(r, header); visitor.IsValid() {
-			return visitor.String()
+			result.IP, result.Source = visitor.String(), header
+			return result
 		}
 	}
 	// 按从近到远的顺序剥离可信代理，遇到非可信或无效的一跳就停止。
@@ -139,6 +163,8 @@ func (proxies proxyList) loginIP(r *http.Request, header string) string {
 			break
 		}
 		ip = next
+		result.Source = forwardedFor
 	}
-	return ip.String()
+	result.IP = ip.String()
+	return result
 }

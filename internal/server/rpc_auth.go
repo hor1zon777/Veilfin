@@ -169,11 +169,8 @@ func (s *Server) recordLogin(c *call, uid int64, method, result string) {
 		ua = api.LoginUA(c.httpReq.UserAgent())
 	}
 	st := s.Lib.Settings(c.ctx)
-	proxies := s.proxies
-	if st.TrustedProxies != nil {
-		// 保存时已校验。恢复的配置如果无效，按无可信代理处理。
-		proxies, _ = parseProxies(*st.TrustedProxies)
-	}
+	// 保存时已校验。恢复的配置如果无效，按无可信代理处理。
+	proxies, _ := s.loginProxies(st.TrustedProxies)
 	event := db.LoginEvent{
 		At: s.now().Unix(), Method: method, Result: result, UA: ua,
 		IP: proxies.loginIP(c.httpReq, st.ClientIPHeader),

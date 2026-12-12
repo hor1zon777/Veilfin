@@ -160,6 +160,15 @@ veilfin server -api-base https://cdn.example.com -web-origin https://app.example
 
 多层部署时，由最外层入口覆盖访客自行提交的同名头，后续代理仅从可信上游保留这个值。若中间层把它改写成 CDN 节点 IP，服务端无法还原访客 IP。使用 Caddy 时可参考 [Caddy 的可信代理配置](https://caddyserver.com/docs/caddyfile/options#trusted-proxies) 和 [示例](deploy/Caddyfile)。
 
+#### 华为云 CDN → Lucky → Veilfin
+
+如果自动识别显示的是回源节点地址，建议由华为云单独写入访客 IP，避免和 Lucky 的 `X-Real-IP` 混用。
+
+1. 在加速域名的[回源配置 → 回源请求头](https://support.huaweicloud.com/usermanual-cdn/cdn_01_0126.html)中添加「设置」操作，名称填 `X-Visitor-IP`，值填 `${remote_addr}`。这个头需要自行配置。
+2. 确认 Lucky 仅接收可信 CDN 的回源请求，并将该头原样转发给 Veilfin。不要把允许公网直连的请求中自带的同名头作为可信来源。
+3. 从外网通过实际加速域名打开 Veilfin 的「登录来源 IP」。将确认过的 Lucky 直连地址加入可信代理，选择「华为云 CDN + Lucky」。旧版 v1.0.8 可选择「自定义请求头」并填写 `X-Visitor-IP`。
+4. 点击「检测当前请求」核对预计记录的地址和来源，确认来源为 `X-Visitor-IP` 后保存。检测使用当前表单，不会修改设置或写入登录记录。旧记录不会被回填。
+
 ### 5. 在线更新
 
 「管理后台 → 系统更新」可以检查 GitHub Release 上的新版本，一键下载并更新服务端：

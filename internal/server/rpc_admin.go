@@ -44,6 +44,7 @@ func init() {
 			"clientIPPresets": clientIPPresets, "defaultTrustedProxies": s.cfg.TrustedProxies}, nil
 	})
 	register("admin.settings.set", admin, rpcSettingsSet)
+	register("admin.settings.testLoginIP", admin, rpcTestLoginIP)
 	register("admin.stats", admin, rpcStats)
 	register("admin.tags.list", admin, rpcTagsList)
 	register("admin.tags.rename", admin, rpcTagsRename)
@@ -487,6 +488,46 @@ func rpcFSList(s *Server, c *call) (any, error) {
 		parent = ""
 	}
 	return map[string]any{"path": dir, "parent": parent, "dirs": out}, nil
+}
+
+// 用管理员当前请求和表单里的配置预览登录 IP。只展示解析出的地址，不返回原始请求头。
+func rpcTestLoginIP(s *Server, c *call) (any, error) {
+	var p struct {
+		TrustedProxies *string `json:"trustedProxies"`
+		ClientIPHeader string  `json:"clientIPHeader"`
+	}
+	if err := c.bind(&p); err != nil {
+		return nil, err
+	}
+	proxies, err := s.loginProxies(p.TrustedProxies)
+	if err != nil {
+		return nil, errf(api.CodeBadRequest, "%v", err)
+	}
+	header, err := normalizeClientIPHeader(p.ClientIPHeader)
+	if err != nil {
+		return nil, errf(api.CodeBadRequest, "%v", err)
+	}
+	r := c.httpReq
+	chain := []string{}
+	if values := r.Header.Values(forwardedFor); len(values) > 0 {
+		parts := strings.Split(strings.Join(values, ","), ",")
+		if len(parts) > 12 {
+			chain = append(chain, "…")
+			parts = parts[len(parts)-12:]
+		}
+		for _, part := range parts {
+			value := "无效地址"
+			if ip := forwardedIP(part); ip.IsValid() {
+				value = ip.String()
+			}
+			chain = append(chain, value)
+		}
+	}
+	realIP := ""
+	if ip := singleHeaderIP(r, "X-Real-IP"); ip.IsValid() {
+		realIP = ip.String()
+	}
+	return map[string]any{"result": proxies.resolveLoginIP(r, header), "forwardedFor": chain, "realIP": realIP}, nil
 }
 
 func rpcSettingsSet(s *Server, c *call) (any, error) {

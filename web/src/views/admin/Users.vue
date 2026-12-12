@@ -3,11 +3,13 @@ import { ref, onMounted } from 'vue'
 import { state, rpc, toast, toastError } from '../../store.js'
 import { fmtDateTime } from '../../util.js'
 import Modal from '../../components/Modal.vue'
+import UserActivity from '../../components/UserActivity.vue'
 
 const users = ref([])
 const libs = ref([])
 const edit = ref(null) // 正在编辑的用户（新建时 id 为 0）
 const del = ref(null)
+const activity = ref(null)
 const busy = ref(false)
 
 async function load() {
@@ -101,7 +103,7 @@ const libName = (id) => libs.value.find((l) => l.id === id)?.name || '#' + id
     </div>
     <div class="card-panel users">
       <table class="list">
-        <thead><tr><th>用户名</th><th>角色</th><th>可访问的媒体库</th><th>转码</th><th>PIN</th><th>最近登录</th><th></th></tr></thead>
+        <thead><tr><th>用户名</th><th>角色</th><th>可访问的媒体库</th><th>转码</th><th>PIN</th><th>最近登录</th><th>记录查询</th><th></th></tr></thead>
         <tbody>
           <tr v-for="(u, i) in users" :key="u.id" class="fade" :style="{ '--i': i }">
             <td class="name">{{ u.username }} <span v-if="u.id === state.me.id" class="muted">（你）</span></td>
@@ -113,6 +115,10 @@ const libName = (id) => libs.value.find((l) => l.id === id)?.name || '#' + id
             <td class="tc" data-label="转码"><span :class="{ muted: !u.allowTranscode }">{{ u.allowTranscode ? '允许' : '关闭' }}</span></td>
             <td class="pin" data-label="PIN">{{ u.hasPin ? '已设置' : '—' }}</td>
             <td class="login muted" data-label="最近登录">{{ u.lastLoginAt ? fmtDateTime(u.lastLoginAt) : '从未' }}</td>
+            <td class="records">
+              <button class="btn ghost watch" @click="activity = { user: u, tab: 'history' }">观看记录</button>
+              <button class="btn ghost logins" @click="activity = { user: u, tab: 'logins' }">登录记录</button>
+            </td>
             <td class="ops">
               <button class="btn ghost" @click="openEdit(u)">编辑</button>
               <button v-if="u.id !== state.me.id" class="btn ghost err" @click="del = u">删除</button>
@@ -121,6 +127,8 @@ const libName = (id) => libs.value.find((l) => l.id === id)?.name || '#' + id
         </tbody>
       </table>
     </div>
+
+    <UserActivity v-if="activity" :user="activity.user" :initial-tab="activity.tab" @close="activity = null" />
 
     <Modal v-if="edit" :title="edit.id ? `编辑用户：${edit.username}` : '添加用户'" @close="edit = null">
       <form @submit.prevent="save">
@@ -151,7 +159,7 @@ const libName = (id) => libs.value.find((l) => l.id === id)?.name || '#' + id
     </Modal>
 
     <Modal v-if="del" title="删除用户" @close="del = null">
-      <p>确定删除用户「{{ del.username }}」？其观看记录和进度也会一并删除。</p>
+      <p>确定删除用户「{{ del.username }}」？其观看记录、播放进度和登录记录也会一并删除。</p>
       <template #footer>
         <button class="btn ghost" @click="del = null">取消</button>
         <button class="btn danger" @click="doDelete">删除</button>
@@ -163,6 +171,8 @@ const libName = (id) => libs.value.find((l) => l.id === id)?.name || '#' + id
 <style scoped>
 .head { margin-bottom: 14px; }
 .libs { max-width: 320px; }
+.name, .libs { overflow-wrap: anywhere; }
+.records .btn { padding: 0 8px; color: var(--accent); }
 .ops { text-align: right; white-space: nowrap; }
 .field .check { margin-bottom: 4px; }
 
@@ -171,15 +181,16 @@ const libName = (id) => libs.value.find((l) => l.id === id)?.name || '#' + id
    媒体库：……
    转码：……
    PIN：……       编辑 删除
-   最近登录：…… */
-@media (max-width: 600px) {
+   最近登录：……
+   观看记录 登录记录 */
+@media (max-width: 850px) {
   .head { gap: 8px 10px; }
   .head > .muted { flex-basis: 100%; font-size: 13px; }
   .head .btn { width: 100%; justify-content: center; }
   .card-panel.users { padding: 2px 14px; }
   table.list, table.list tbody { display: block; }
   table.list thead { display: none; }
-  table.list tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'name role' 'libs libs' 'tc ops' 'pin ops' 'login ops';
+  table.list tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'name role' 'libs libs' 'tc ops' 'pin ops' 'login login' 'records records';
     gap: 4px 12px; padding: 14px 0; border-bottom: 1px solid var(--line); }
   table.list tr:last-child { border-bottom: 0; }
   table.list td, table.list tr:hover td { padding: 0; border: 0; background: none; min-width: 0; }
@@ -189,6 +200,8 @@ const libName = (id) => libs.value.find((l) => l.id === id)?.name || '#' + id
   .tc { grid-area: tc; }
   .pin { grid-area: pin; }
   .login { grid-area: login; }
+  .records { grid-area: records; display: flex; gap: 8px; margin-top: 6px; }
+  .records .btn { flex: 1; justify-content: center; background: var(--panel2); }
   .libs, .tc, .pin, .login { font-size: 13px; overflow-wrap: anywhere; }
   td[data-label]::before { content: attr(data-label) '：'; color: var(--muted); }
   .ops { grid-area: ops; align-self: end; display: flex; gap: 4px; }

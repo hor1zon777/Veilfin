@@ -1,0 +1,107 @@
+package e2e
+
+import (
+	"testing"
+
+	"veilfin/internal/db"
+)
+
+func TestAdminUserActivity(t *testing.T) {
+	e := newEnv(t)
+	admin := e.setupAdmin()
+	var viewer struct{ ID int64 }
+	admin.must("admin.users.create", map[string]any{"username": "viewer", "password": "viewer-pass"}, &viewer)
+	q := db.ActivityQuery{ID: viewer.ID}
+	user := e.newClient()
+	user.expectCode("auth.login", map[string]string{"username": "viewer", "password": "incorrect"}, "unauthorized")
+	user.must("auth.login", map[string]string{"username": "viewer", "password": "viewer-pass"}, nil)
+	for _, method := range []string{"admin.users.history", "admin.users.logins"} {
+		user.expectCode(method, q, "forbidden")
+		admin.expectCode(method, db.ActivityQuery{ID: 999}, "not_found")
+		admin.expectCode(method, db.ActivityQuery{ID: viewer.ID, Offset: -1}, "bad_request")
+	}
+
+	logins := func(q db.ActivityQuery, want int) []db.LoginEvent {
+		t.Helper()
+		var r struct {
+			Total int
+			Items []db.LoginEvent
+		}
+		admin.must("admin.users.logins", q, &r)
+		if r.Total != want || r.Items == nil {
+			t.Fatalf("登录记录数量不符: %+v", r)
+		}
+		return r.Items
+	}
+	events := logins(q, 2)
+	if len(events) != 2 || events[0].Method != "password" || events[0].Result != "success" || events[1].Result != "wrong_password" {
+		t.Fatalf("登录记录顺序或结果错误: %+v", events)
+	}
+	logins(db.ActivityQuery{ID: viewer.ID, Since: events[0].At + 1}, 0)
+	if logins(db.ActivityQuery{ID: viewer.ID, Result: "failure"}, 1)[0].ID != events[1].ID {
+		t.Fatal("登录失败筛选不正确")
+	}
+	if logins(db.ActivityQuery{ID: viewer.ID, Offset: 1, Limit: 1}, 2)[0].ID != events[1].ID {
+		t.Fatal("登录记录分页不正确")
+	}
+
+	// 同一视频分两次观看，并添加一条受限记录。
+	addVideo := func(name string, restricted bool) int64 {
+		t.Helper()
+		lib, err := e.srv.DB.CreateLibrary(e.ctx, &db.Library{Name: name, Restricted: restricted})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := e.srv.DB.InsertItem(e.ctx, &db.Item{LibraryID: lib, Path: name + ".mp4", VideoBlob: name, Title: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	video, hidden := addVideo("Travel", false), addVideo("受限视频", true)
+	report := func(id int64, play string, pos float64, at int64) {
+		t.Helper()
+		if _, err := e.srv.DB.ReportProgress(e.ctx, viewer.ID, id, play, pos, 100, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report(video, "first", 1, 100)
+	report(video, "first", 10, 109)
+	report(video, "second", 20, 200)
+	report(hidden, "restricted", 30, 300)
+	history := func(q db.ActivityQuery, want int, locked bool) []db.WatchEvent {
+		t.Helper()
+		var r struct {
+			Items  []db.WatchEvent
+			Total  int
+			Locked bool
+		}
+		admin.must("admin.users.history", q, &r)
+		if r.Total != want || r.Locked != locked || r.Items == nil {
+			t.Fatalf("观看记录数量或锁定状态不符: %+v", r)
+		}
+		return r.Items
+	}
+	admin.must("auth.setPin", map[string]string{"password": adminPass, "pin": "2468"}, nil)
+	watches := history(q, 2, true)
+	if len(watches) != 2 || watches[0].Position != 20 || watches[1].Position != 10 || watches[1].Watched != 9 {
+		t.Fatalf("当次进度或观看时长不正确: %+v", watches)
+	}
+	history(db.ActivityQuery{ID: viewer.ID, Search: "受限"}, 0, true)
+	admin.must("auth.unlock", map[string]string{"pin": "2468"}, nil)
+	history(q, 3, false)
+	history(db.ActivityQuery{ID: viewer.ID, Search: "travel", Since: 200}, 1, false)
+	user.must("history.clear", nil, nil)
+	history(q, 0, false)
+	logins(q, 2)
+	admin.must("admin.users.update", map[string]any{"id": viewer.ID, "disabled": true}, nil)
+	e.newClient().expectCode("auth.login", map[string]string{"username": "viewer", "password": "viewer-pass"}, "forbidden")
+	if got := logins(q, 3)[0].Result; got != "disabled" {
+		t.Fatalf("禁用账号登录结果不正确: %s", got)
+	}
+	logins(db.ActivityQuery{ID: viewer.ID, Result: "success"}, 1)
+	admin.must("admin.users.delete", q, nil)
+	if _, total, err := e.srv.DB.LoginHistory(e.ctx, q); err != nil || total != 0 {
+		t.Fatalf("删除账号后仍有记录: %d, %v", total, err)
+	}
+}

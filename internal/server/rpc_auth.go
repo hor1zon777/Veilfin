@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"log"
 	"strings"
 	"time"
 
@@ -161,6 +162,14 @@ func hashToken(tok string) []byte {
 	return h[:]
 }
 
+// 只记录能归属到具体账号的事件。日志写入失败不改变登录结果。
+func (s *Server) recordLogin(c *call, uid int64, method, result string) {
+	event := db.LoginEvent{At: s.now().Unix(), Method: method, Result: result}
+	if err := s.DB.RecordLogin(context.WithoutCancel(c.ctx), uid, event); err != nil {
+		log.Printf("写入登录记录失败: %v", err)
+	}
+}
+
 // finishLogin 把会话绑定到用户并签发“记住登录”令牌。
 func (s *Server) finishLogin(c *call, uid int64) (any, error) {
 	u, err := s.DB.UserByID(c.ctx, uid)
@@ -175,6 +184,13 @@ func (s *Server) finishLogin(c *call, uid int64) (any, error) {
 	}
 	c.ss.setUser(uid)
 	c.u = u
+	// 改密码也会经过 finishLogin 重新签发令牌，不算作另一次登录。
+	switch c.req.M {
+	case "setup.create":
+		s.recordLogin(c, uid, "setup", "success")
+	case "auth.login":
+		s.recordLogin(c, uid, "password", "success")
+	}
 	return map[string]any{"token": tok, "me": s.me(c)}, nil
 }
 
@@ -211,16 +227,19 @@ func rpcLogin(s *Server, c *call) (any, error) {
 	}
 	if !ok {
 		auth.VerifyDummy(p.Password)
+		s.recordLogin(c, u.ID, "password", "locked")
 		return nil, errAccountLocked()
 	}
 	if auth.Verify(u.PwHash, p.Password) != nil {
+		s.recordLogin(c, u.ID, "password", "wrong_password")
 		return nil, s.loginFailed()
 	}
 	// 提前记上的那次失败要清掉；用不会被取消的 ctx，客户端断开了也要清
-	if err := s.DB.RecordLoginSuccess(context.WithoutCancel(c.ctx), u.ID); err != nil {
+	if err := s.DB.ResetLoginFailures(context.WithoutCancel(c.ctx), u.ID); err != nil {
 		return nil, err
 	}
 	if u.Disabled {
+		s.recordLogin(c, u.ID, "password", "disabled")
 		return nil, errf(api.CodeForbidden, "账号已被禁用")
 	}
 	return s.finishLogin(c, u.ID)
@@ -270,6 +289,7 @@ func rpcResume(s *Server, c *call) (any, error) {
 	}
 	c.ss.setUser(uid)
 	c.u = u
+	s.recordLogin(c, uid, "resume", "success")
 	return s.me(c), nil
 }
 

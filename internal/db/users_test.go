@@ -7,6 +7,32 @@ import (
 	"testing"
 )
 
+func TestLoginHistoryMigration(t *testing.T) {
+	path := PathIn(t.TempDir())
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	id, err := d.CreateUser(ctx, "user", "x", false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.W.Exec("DROP TABLE login_events; UPDATE users SET last_login_at=123; PRAGMA user_version=5"); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	d, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	rows, total, err := d.LoginHistory(ctx, ActivityQuery{ID: id, Limit: 10})
+	if err != nil || total != 1 || len(rows) != 1 || rows[0].At != 123 || rows[0].Method != "legacy" || rows[0].Result != "unknown" {
+		t.Fatalf("迁移旧登录时间失败: %+v, %v", rows, err)
+	}
+}
+
 func TestReserveAttempt(t *testing.T) {
 	d, err := Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -115,7 +141,7 @@ func TestMigrateUserAllowTranscode(t *testing.T) {
 		t.Fatalf("新建禁止转码用户异常: %v %+v", err, u)
 	}
 	// 退回到 v4 结构模拟升级
-	for _, q := range []string{"ALTER TABLE users DROP COLUMN allow_transcode", "PRAGMA user_version = 4"} {
+	for _, q := range []string{"DROP TABLE login_events", "ALTER TABLE users DROP COLUMN allow_transcode", "PRAGMA user_version = 4"} {
 		if _, err := d.W.Exec(q); err != nil {
 			t.Fatal(err)
 		}

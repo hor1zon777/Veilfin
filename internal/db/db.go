@@ -264,6 +264,19 @@ UPDATE libraries SET trickplay = 0
 	`
 ALTER TABLE users ADD COLUMN allow_transcode INTEGER NOT NULL DEFAULT 1;
 `,
+	// v6：旧版本只保留了最近登录时间，不能还原具体结果。
+	`
+CREATE TABLE login_events(
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  occurred_at INTEGER NOT NULL,
+  method TEXT NOT NULL,
+  result TEXT NOT NULL
+);
+CREATE INDEX login_events_user ON login_events(user_id, occurred_at DESC, id DESC);
+INSERT INTO login_events(user_id,occurred_at,method,result)
+  SELECT id,last_login_at,'legacy','unknown' FROM users WHERE last_login_at > 0;
+`,
 }
 
 func (d *DB) migrate() error {

@@ -55,7 +55,7 @@ onBeforeUnmount(() => {
   backdrop-filter: saturate(180%) blur(30px); -webkit-backdrop-filter: saturate(180%) blur(30px);
   animation: sheet-in .55s var(--spring-bouncy) both; }
 .overlay > .dialog > header { display: flex; align-items: center; justify-content: space-between; padding: 14px 14px 6px 22px; }
-.overlay > .dialog h3 { font-size: 18px; }
+.overlay > .dialog h3 { font-size: 18px; overflow-wrap: anywhere; }
 .overlay > .dialog > .body { padding: 10px 22px 18px; overflow-y: auto; }
 .overlay > .dialog > footer { display: flex; justify-content: flex-end; gap: 10px; padding: 12px 22px 18px; border-top: 0.5px solid rgba(255,255,255,.08); }
 /* 离场快照 */

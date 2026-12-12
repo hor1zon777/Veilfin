@@ -161,11 +161,6 @@ func (d *DB) DeleteUser(ctx context.Context, id int64) error {
 	return err
 }
 
-func (d *DB) RecordLoginSuccess(ctx context.Context, id int64) error {
-	_, err := d.W.ExecContext(ctx, "UPDATE users SET failed_logins=0, locked_until=0, last_login_at=? WHERE id=?", now(), id)
-	return err
-}
-
 // ---- 登录令牌（只存哈希） ----
 
 func (d *DB) AddLoginToken(ctx context.Context, hash []byte, uid, expires int64) error {

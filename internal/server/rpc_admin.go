@@ -20,6 +20,8 @@ import (
 
 func init() {
 	register("admin.users.list", admin, rpcUsersList)
+	register("admin.users.history", admin, rpcUserHistory)
+	register("admin.users.logins", admin, rpcUserLogins)
 	register("admin.users.create", admin, rpcUsersCreate)
 	register("admin.users.update", admin, rpcUsersUpdate)
 	register("admin.users.delete", admin, rpcUsersDelete)
@@ -86,6 +88,52 @@ func rpcUsersList(s *Server, c *call) (any, error) {
 		out = append(out, userOut{User: u, HasPin: u.PinHash != "", Libraries: libs})
 	}
 	return out, nil
+}
+
+func (s *Server) activityQuery(c *call) (db.ActivityQuery, error) {
+	var q db.ActivityQuery
+	if err := c.bind(&q); err != nil {
+		return q, err
+	}
+	q.Search = strings.TrimSpace(q.Search)
+	if q.ID <= 0 || q.Since < 0 || q.Offset < 0 || len([]rune(q.Search)) > 200 ||
+		(q.Result != "" && q.Result != "success" && q.Result != "failure") {
+		return q, errf(api.CodeBadRequest, "查询条件无效")
+	}
+	if q.Limit <= 0 || q.Limit > 100 {
+		q.Limit = 20
+	}
+	_, err := s.DB.UserByID(c.ctx, q.ID)
+	return q, err
+}
+
+func rpcUserHistory(s *Server, c *call) (any, error) {
+	q, err := s.activityQuery(c)
+	if err != nil {
+		return nil, err
+	}
+	// 使用查询者的可见范围，锁定的受限库不返回条目，也不计入总数。
+	v, err := s.visibility(c)
+	if err != nil {
+		return nil, err
+	}
+	items, total, err := s.DB.WatchHistory(c.ctx, q, v.visible)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"items": items, "total": total, "locked": len(v.locked) > 0}, nil
+}
+
+func rpcUserLogins(s *Server, c *call) (any, error) {
+	q, err := s.activityQuery(c)
+	if err != nil {
+		return nil, err
+	}
+	items, total, err := s.DB.LoginHistory(c.ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"items": items, "total": total}, nil
 }
 
 func rpcUsersCreate(s *Server, c *call) (any, error) {

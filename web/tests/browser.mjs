@@ -686,6 +686,24 @@ try {
     await sleep(300)
     await ctxViewer.close()
 
+    // 管理员查询刚才这位用户的播放与登录记录
+    await page.click('table.list tbody tr:last-child .records .watch')
+    await page.waitForSelector('.activity .entry.watch')
+    ok(await page.$eval('.dialog', (el) => el.textContent.includes('viewer-notc') && el.textContent.includes('家庭聚会') && el.textContent.includes('看到')), '用户页按账号查看观看记录和当次进度')
+    await sleep(600)
+    await shot(page, 'admin-user-history')
+    await page.type('.activity input[type=search]', 'no-such-title')
+    await page.click('.activity .filters button')
+    await page.waitForFunction(() => document.querySelector('.activity .status')?.textContent.includes('没有符合条件'))
+    await page.click('.activity .tabs button:last-child')
+    await page.waitForSelector('.activity .entry.login')
+    ok(await page.$eval('.activity', (el) => el.textContent.includes('密码登录') && el.textContent.includes('自动登录')), '登录记录区分密码登录和自动登录')
+    await shot(page, 'admin-user-logins')
+    await page.select('.activity select[aria-label="登录结果"]', 'failure')
+    await page.waitForFunction(() => document.querySelector('.activity .status')?.textContent.includes('没有符合条件'))
+    await page.click('.dialog header button')
+    await page.waitForSelector('.dialog', { hidden: true })
+
     // 删除临时测试用户
     await page.evaluate(() => {
       const tr = [...document.querySelectorAll('table.list tbody tr')].find((r) => r.textContent.includes('viewer-notc'))
@@ -1142,6 +1160,13 @@ try {
     })
     ok(ul.rows >= 2 && ul.noHScroll && ul.headHidden && ul.cards && ul.fits && ul.labels.includes('媒体库') && ul.tcLabel.includes('转码'), `移动端：用户页显示为卡片、内容不超出屏幕（${JSON.stringify(ul)}）`)
     await shot(mp, 'web-mobile-admin-users')
+    await mp.click('table.list tbody tr:last-child .records .logins')
+    await mp.waitForFunction(() => document.querySelector('.activity .status')?.textContent.includes('没有符合条件'))
+    await sleep(600)
+    ok(await mp.$eval('.dialog', (el) => el.scrollWidth <= el.clientWidth && el.querySelector('.body').scrollWidth <= el.querySelector('.body').clientWidth), '移动端长用户名记录弹窗不溢出')
+    await shot(mp, 'mobile-user-logins')
+    await mp.click('.dialog header button')
+    await mp.waitForSelector('.dialog', { hidden: true })
   }
   // ---- 移动端：类型页改为一行一个类型，名称不会被挤成一列；其他页面内容都不超出屏幕 ----
   {

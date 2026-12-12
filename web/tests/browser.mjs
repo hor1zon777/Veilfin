@@ -152,6 +152,11 @@ async function playbackTest(page, base, label) {
   await shot(page, `${label}-detail`)
   const overview = await page.$eval('.overview', (e) => e.textContent).catch(() => '')
   ok(overview.includes('一家人的聚会'), `${label}：详情页显示 NFO 简介`)
+  const added = await page.$eval('.detail .meta time', (el) => ({
+    label: el.parentElement.previousElementSibling.textContent, date: el.textContent, title: el.title,
+  }))
+  ok(added.label === '添加日期' && /^\d{4}-\d{2}-\d{2}$/.test(added.date) && added.title.startsWith(added.date + ' '),
+    `${label}：详情页显示视频添加日期（${added.date}），悬停可查看入库时间`)
   const posterOk = await page.$eval('.poster img', (img) => img.complete && img.naturalWidth > 0).catch(() => false)
   ok(posterOk, `${label}：封面图片经解密后正常显示`)
 

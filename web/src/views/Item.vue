@@ -2,7 +2,7 @@
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { state, rpc, toast, toastError } from '../store.js'
-import { fmtDuration, fmtSize, fmtTime, fmtAgo, fmtDateTime, fmtRemain, resolutionLabel, placeholderStyle } from '../util.js'
+import { fmtDuration, fmtSize, fmtTime, fmtAgo, fmtDate, fmtDateTime, fmtRemain, resolutionLabel, placeholderStyle } from '../util.js'
 import Icon from '../components/Icon.vue'
 import Modal from '../components/Modal.vue'
 import ItemEditor from '../components/ItemEditor.vue'
@@ -236,6 +236,10 @@ function openRescrape() {
           <template v-if="it.director"><dt>导演</dt><dd>{{ it.director }}</dd></template>
           <template v-if="it.series"><dt>系列</dt><dd><router-link class="mlink" :to="tagLink('series', it.series)">{{ it.series }}</router-link></dd></template>
           <template v-if="it.releaseDate"><dt>发行日期</dt><dd>{{ it.releaseDate }}</dd></template>
+          <template v-if="it.addedAt > 0">
+            <dt>添加日期</dt>
+            <dd><time :datetime="fmtDate(it.addedAt)" :title="fmtDateTime(it.addedAt)">{{ fmtDate(it.addedAt) }}</time></dd>
+          </template>
           <dt>文件</dt>
           <dd>
             {{ [containerName(it), it.vcodec, it.acodec].filter(Boolean).join(' / ').toUpperCase() }}

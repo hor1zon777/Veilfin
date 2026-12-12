@@ -40,7 +40,8 @@ func init() {
 	register("admin.settings.get", admin, func(s *Server, c *call) (any, error) {
 		st := s.Lib.Settings(c.ctx)
 		return map[string]any{"settings": st, "ffmpeg": s.Lib.FF != nil, "ffmpegInfo": s.ffInfo, "encoders": s.encoderInfo(c.ctx),
-			"serverZone": time.Now().Format("MST (UTC-07:00)")}, nil
+			"serverZone":      time.Now().Format("MST (UTC-07:00)"),
+			"clientIPPresets": clientIPPresets, "defaultTrustedProxies": s.cfg.TrustedProxies}, nil
 	})
 	register("admin.settings.set", admin, rpcSettingsSet)
 	register("admin.stats", admin, rpcStats)
@@ -495,6 +496,18 @@ func rpcSettingsSet(s *Server, c *call) (any, error) {
 	}
 	if strings.TrimSpace(st.ServerName) == "" {
 		st.ServerName = "Veilfin"
+	}
+	header, err := normalizeClientIPHeader(st.ClientIPHeader)
+	if err != nil {
+		return nil, errf(api.CodeBadRequest, "%v", err)
+	}
+	st.ClientIPHeader = header
+	if st.TrustedProxies != nil {
+		raw := strings.TrimSpace(*st.TrustedProxies)
+		if _, err := parseProxies(raw); err != nil {
+			return nil, errf(api.CodeBadRequest, "%v", err)
+		}
+		st.TrustedProxies = &raw
 	}
 	if st.ScanDailyAt != "" {
 		if _, err := time.Parse("15:04", st.ScanDailyAt); err != nil || len(st.ScanDailyAt) != 5 {

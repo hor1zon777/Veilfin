@@ -39,16 +39,19 @@ var skipDirs = map[string]bool{"@eaDir": true, "#recycle": true, "$RECYCLE.BIN":
 
 // Settings 是可以在管理后台修改的系统设置。
 type Settings struct {
-	ServerName          string `json:"serverName"`
-	TMDBKey             string `json:"tmdbKey"`
-	TMDBLang            string `json:"tmdbLang"`
-	MetaTubeURL         string `json:"metatubeUrl"`
-	MetaTubeToken       string `json:"metatubeToken"`
-	ScraperProxy        string `json:"scraperProxy"`
-	ScanIntervalHours   int    `json:"scanIntervalHours"`
-	ScanIntervalMinutes int    `json:"scanIntervalMinutes"`
-	ScanDailyAt         string `json:"scanDailyAt"` // 服务端本地时间 HH:mm
-	WatchEnabled        bool   `json:"watchEnabled"`
+	ServerName    string `json:"serverName"`
+	TMDBKey       string `json:"tmdbKey"`
+	TMDBLang      string `json:"tmdbLang"`
+	MetaTubeURL   string `json:"metatubeUrl"`
+	MetaTubeToken string `json:"metatubeToken"`
+	ScraperProxy  string `json:"scraperProxy"`
+	// nil 沿用旧版本的启动配置，管理员显式清空后不再信任任何代理。
+	TrustedProxies      *string `json:"trustedProxies"`
+	ClientIPHeader      string  `json:"clientIPHeader"`
+	ScanIntervalHours   int     `json:"scanIntervalHours"`
+	ScanIntervalMinutes int     `json:"scanIntervalMinutes"`
+	ScanDailyAt         string  `json:"scanDailyAt"` // 服务端本地时间 HH:mm
+	WatchEnabled        bool    `json:"watchEnabled"`
 	// KeepPageTitle 为真时，播放视频不会把浏览器标签页标题改成视频名称
 	KeepPageTitle bool `json:"keepPageTitle"`
 	// AutoCheckUpdate 为真时服务端定时访问 GitHub 检查新版本（只检查，不自动安装）

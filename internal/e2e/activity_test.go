@@ -1,10 +1,78 @@
 package e2e
 
 import (
+	"encoding/json"
+	"net/http"
 	"testing"
 
 	"veilfin/internal/db"
+	"veilfin/internal/library"
 )
+
+func TestLoginHistoryThroughCDN(t *testing.T) {
+	e := newEnv(t)
+	origin := e.cdn.next
+	e.cdn.next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 反代看见的是 CDN 回源节点，边缘写入的访客 IP 通过专用头保留。
+		r.Header.Set("X-Forwarded-For", "192.0.2.10")
+		r.Header.Set("X-Real-IP", "192.0.2.11")
+		r.Header.Set("EO-Connecting-IP", "203.0.113.5")
+		r.Header.Set("X-Visitor-IP", "2001:db8::42")
+		origin.ServeHTTP(w, r)
+	})
+	admin := e.setupAdmin()
+	var info struct {
+		Settings        library.Settings
+		ClientIPPresets []struct{ Provider, Header string }
+	}
+	admin.must("admin.settings.get", nil, &info)
+	if len(info.ClientIPPresets) == 0 {
+		t.Fatal("管理后台未收到 CDN 预设")
+	}
+	st := info.Settings
+	trusted := "127.0.0.1,::1"
+	st.TrustedProxies = &trusted
+	st.ClientIPHeader = "X-Visitor-IP"
+	admin.must("admin.settings.set", st, &st)
+	raw, err := e.srv.DB.GetSetting(e.ctx, "config")
+	var saved library.Settings
+	if err != nil || json.Unmarshal([]byte(raw), &saved) != nil || saved.TrustedProxies == nil || *saved.TrustedProxies != trusted || saved.ClientIPHeader != st.ClientIPHeader {
+		t.Fatal("登录来源配置未持久化")
+	}
+	admin.expectCode("admin.settings.set", map[string]string{"trustedProxies": "bad CIDR"}, "bad_request")
+	admin.expectCode("admin.settings.set", map[string]string{"clientIPHeader": "Header: value"}, "bad_request")
+	var viewer struct{ ID int64 }
+	admin.must("admin.users.create", map[string]string{"username": "viewer", "password": "viewer-pass"}, &viewer)
+	user := e.newClient()
+	user.expectCode("auth.login", map[string]string{"username": "viewer", "password": "incorrect"}, "unauthorized")
+	user.must("auth.login", map[string]string{"username": "viewer", "password": "viewer-pass"}, nil)
+	var history struct{ Items []db.LoginEvent }
+	admin.must("admin.users.logins", viewer, &history)
+	if len(history.Items) != 2 {
+		t.Fatalf("期望两条登录记录: %+v", history)
+	}
+	for _, event := range history.Items {
+		if event.IP != "2001:db8::42" {
+			t.Fatalf("登录记录未采用 CDN 透传 IP: %+v", event)
+		}
+	}
+	user.expectCode("admin.settings.set", st, "forbidden")
+	// 不重启服务，依次切换自动识别、指定头、通用代理链和关闭代理。
+	for _, tc := range []struct{ header, proxies, want string }{
+		{"auto", trusted, "203.0.113.5"},
+		{"x-real-ip", trusted, "192.0.2.11"},
+		{"X-Forwarded-For", trusted, "192.0.2.10"},
+		{"auto", "", "127.0.0.1"},
+	} {
+		st.ClientIPHeader, st.TrustedProxies = tc.header, &tc.proxies
+		admin.must("admin.settings.set", st, nil)
+		e.newClient().must("auth.login", map[string]string{"username": "viewer", "password": "viewer-pass"}, nil)
+		admin.must("admin.users.logins", viewer, &history)
+		if history.Items[0].IP != tc.want {
+			t.Fatalf("设置 %q 后登录 IP = %s，期望 %s", tc.header, history.Items[0].IP, tc.want)
+		}
+	}
+}
 
 func TestAdminUserActivity(t *testing.T) {
 	e := newEnv(t)

@@ -14,6 +14,21 @@ const serverZone = ref('')
 const scanMode = ref('off')
 const scanEvery = ref(6)
 const scanAt = ref('03:00')
+const ipPresets = ref([])
+const ipMode = ref('')
+const customHeader = ref('')
+const startupProxies = ref('')
+const proxies = computed({
+  get: () => s.value?.trustedProxies ?? startupProxies.value,
+  set: (value) => { s.value.trustedProxies = value },
+})
+
+function syncIPMode() {
+  const header = s.value.clientIPHeader || ''
+  const custom = header && header !== 'auto' && !ipPresets.value.some(p => p.header === header)
+  ipMode.value = custom ? 'custom' : header
+  customHeader.value = custom ? header : ''
+}
 
 // 本地客户端的启动命令：固定信任当前服务端公钥
 const clientCmd = computed(() =>
@@ -30,6 +45,9 @@ onMounted(async () => {
   try {
     const r = await rpc('admin.settings.get')
     s.value = r.settings
+    ipPresets.value = r.clientIPPresets || []
+    startupProxies.value = r.defaultTrustedProxies || ''
+    syncIPMode()
     serverZone.value = r.serverZone
     const { scanDailyAt, scanIntervalMinutes, scanIntervalHours } = r.settings
     scanMode.value = scanDailyAt ? 'daily' : scanIntervalMinutes ? 'minutes' : scanIntervalHours ? 'hours' : 'off'
@@ -48,6 +66,7 @@ async function save() {
   try {
     s.value = await rpc('admin.settings.set', {
       ...s.value,
+      clientIPHeader: ipMode.value === 'custom' ? customHeader.value.trim() : ipMode.value,
       scanIntervalHours: scanMode.value === 'hours' ? scanEvery.value : 0,
       scanIntervalMinutes: scanMode.value === 'minutes' ? scanEvery.value : 0,
       scanDailyAt: scanMode.value === 'daily' ? scanAt.value : '',
@@ -55,6 +74,7 @@ async function save() {
       trickplayWorkers: Math.round(Number(s.value.trickplayWorkers)) || 4,
       transcodeMax: Math.round(Number(s.value.transcodeMax)) || 2,
     })
+    syncIPMode()
     state.serverName = s.value.serverName
     if (state.me) state.me.keepPageTitle = s.value.keepPageTitle
     toast('设置已保存', 'ok')
@@ -173,6 +193,34 @@ async function save() {
         <div class="field"><label>访问令牌（可选）</label><input v-model="s.metatubeToken" class="input" type="password" autocomplete="off" /></div>
       </section>
 
+      <section v-if="ipPresets.length" id="login-ip" class="card-panel d6">
+        <h2>登录来源 IP</h2>
+        <div class="field">
+          <label for="trusted-proxies">可信代理 IP 或网段</label>
+          <input id="trusted-proxies" v-model="proxies" class="input" placeholder="例如 127.0.0.1,::1" spellcheck="false" autocomplete="off" />
+          <span class="hint">填写服务端实际连接的代理地址，支持 IPv4、IPv6 和 CIDR，多个地址用英文逗号分隔。只信任自己管理或确认过的代理。</span>
+          <button v-if="startupProxies && s.trustedProxies != null" type="button" class="restore-proxies" @click="s.trustedProxies = null">恢复启动时的可信代理</button>
+        </div>
+        <div class="field">
+          <label for="ip-mode">CDN / 反向代理透传头</label>
+          <select id="ip-mode" v-model="ipMode" class="input">
+            <option value="">通用代理链 · X-Forwarded-For（腾讯云 CDN、华为云等）</option>
+            <option value="auto">自动识别内置透传头</option>
+            <option v-for="p in ipPresets" :key="p.header" :value="p.header">{{ p.provider }} · {{ p.header }}</option>
+            <option value="custom">自定义请求头</option>
+          </select>
+          <span v-if="ipMode === 'auto'" class="hint">按下拉列表的顺序取第一个有效地址。只有上游会清理外部传入的同名头时才使用自动识别。多层 CDN 建议直接选择最外层写入的头。</span>
+          <span v-else-if="!ipMode" class="hint">从右向左跳过可信代理，取第一个不在可信列表内的地址。多层部署时，请把各层可信代理都填入上方列表。</span>
+        </div>
+        <div v-if="ipMode === 'custom'" class="field">
+          <label for="custom-ip-header">自定义访客 IP 请求头</label>
+          <input id="custom-ip-header" v-model="customHeader" class="input" placeholder="例如 X-Visitor-IP" spellcheck="false" autocomplete="off"
+            required maxlength="128" pattern="[A-Za-z0-9_\-]+" title="只填写一个头名，可包含字母、数字、连字符和下划线" />
+        </div>
+        <p v-if="!proxies.trim()" class="hint warn">未设置信任的代理，只会记录直连 IP。</p>
+        <p v-else class="hint">保存后对新登录立即生效。指定的透传头缺失、重复或无效时，回退到 X-Forwarded-For 代理链。</p>
+      </section>
+
       <section class="card-panel d6">
         <h2>网络</h2>
         <div class="field">
@@ -189,6 +237,9 @@ async function save() {
 
 <style scoped>
 .settings { max-width: 760px; display: grid; gap: 14px; }
+#login-ip, #login-ip .field, #ip-mode { min-width: 0; }
+#login-ip .hint { margin: 0; overflow-wrap: anywhere; }
+.restore-proxies { justify-self: start; color: var(--accent); font-size: 13px; }
 h2 { font-size: 16px; margin-bottom: 14px; }
 .short { max-width: 200px; }
 .interval { width: 96px; }

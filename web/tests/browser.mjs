@@ -798,11 +798,21 @@ try {
       await page.select('#scan-mode', 'minutes')
       await page.$eval('#scan .interval', (el) => (el.value = ''))
       await page.type('#scan .interval', '15')
+      const presets = await page.$$eval('#ip-mode option', (options) => options.map(o => o.value))
+      ok(['auto', 'CF-Connecting-IP', 'EO-Connecting-IP', 'Ali-Cdn-Real-Ip', 'CloudFront-Viewer-Address', 'custom'].every(h => presets.includes(h)), '服务器设置提供内置 CDN 透传头和自定义选项')
+      await page.type('#trusted-proxies', '127.0.0.1,::1')
+      await page.select('#ip-mode', 'custom')
+      await page.type('#custom-ip-header', 'X-Visitor-IP')
+      await page.$eval('#login-ip', el => el.scrollIntoView({block: 'center'}))
+      await shot(page, 'admin-login-ip')
       await page.click('form.settings .actions button')
       await page.waitForFunction(() => document.querySelector('.toasts')?.textContent.includes('设置已保存'))
       await page.reload({ waitUntil: 'networkidle2' })
       await page.waitForSelector('#scan .interval')
       ok((await scanConfig()) === 'minutes:15', '保存后重新加载仍按 15 分钟间隔扫描')
+      ok(await page.$eval('#login-ip', el => el.querySelector('#trusted-proxies').value === '127.0.0.1,::1' &&
+        el.querySelector('#ip-mode').value === 'custom' && el.querySelector('#custom-ip-header').value.toLowerCase() === 'x-visitor-ip'),
+        '可信代理和自定义透传头保存后重新加载仍生效')
     }
     if (name === 'settings') {
       const conn = await page.$eval('.kv', (e) => e.textContent).catch(() => '')

@@ -168,7 +168,16 @@ func (s *Server) recordLogin(c *call, uid int64, method, result string) {
 	if ua == "" {
 		ua = api.LoginUA(c.httpReq.UserAgent())
 	}
-	event := db.LoginEvent{At: s.now().Unix(), Method: method, Result: result, IP: s.proxies.loginIP(c.httpReq), UA: ua}
+	st := s.Lib.Settings(c.ctx)
+	proxies := s.proxies
+	if st.TrustedProxies != nil {
+		// 保存时已校验。恢复的配置如果无效，按无可信代理处理。
+		proxies, _ = parseProxies(*st.TrustedProxies)
+	}
+	event := db.LoginEvent{
+		At: s.now().Unix(), Method: method, Result: result, UA: ua,
+		IP: proxies.loginIP(c.httpReq, st.ClientIPHeader),
+	}
 	if err := s.DB.RecordLogin(context.WithoutCancel(c.ctx), uid, event); err != nil {
 		log.Printf("写入登录记录失败: %v", err)
 	}

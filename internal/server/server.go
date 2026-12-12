@@ -57,7 +57,7 @@ type Config struct {
 	APIBase string
 	// WebOrigin 是允许跨域访问 API 的前端源（前端与 API 分开部署时使用）。
 	WebOrigin string
-	// TrustedProxies 是可为登录记录提供 X-Forwarded-For 的代理 IP 或网段，逗号分隔。
+	// TrustedProxies 兼容旧部署，管理后台保存的可信代理列表优先。
 	TrustedProxies string
 	// FFmpegDir 指定 ffmpeg 所在目录，为空则在 PATH 中查找。
 	FFmpegDir string

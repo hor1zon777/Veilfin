@@ -1,8 +1,20 @@
 # 可选：源站前面的 Caddy，用于 CDN → 源站之间的 HTTPS（自动申请证书）。
 # 应用层已经端到端加密，这一层只是额外的传输保护；没有这层也不会泄露内容。
+# 可选：CDN → Caddy → Veilfin，向 Veilfin 传递访客 IP。以下示例使用 Caddy 2.8+。
+# 将 192.0.2.0/24 替换成实际的 CDN 回源网段，X-Visitor-IP 替换成 CDN 覆盖写入的头名。
+# 同时启用下方的 header_up，在同机 Veilfin 管理后台的「服务器设置 → 登录来源 IP」填入
+# 可信代理 127.0.0.1，选择「自建反代 · X-Real-IP」并保存。
+# {
+#     servers {
+#         trusted_proxies static 192.0.2.0/24
+#         trusted_proxies_strict
+#         client_ip_headers X-Visitor-IP
+#     }
+# }
 origin.example.com {
 	encode zstd gzip
 	reverse_proxy 127.0.0.1:8097 {
+		# header_up X-Real-IP {client_ip}
 		flush_interval -1   # 视频流式传输，不要缓冲
 	}
 }

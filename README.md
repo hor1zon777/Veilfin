@@ -135,7 +135,30 @@ veilfin server -api-base https://cdn.example.com -web-origin https://app.example
 - 观看记录可以按视频标题搜索，每次播放单独显示开始时间、媒体库、观看时长和当次播放位置。管理员的 PIN 未解锁时，受限媒体库的记录会隐藏。用户清空观看记录后，管理员也查不到这些记录。
 - 登录记录可以按成功或失败筛选，显示登录时间、方式、结果、来源 IP 和浏览器 User-Agent（UA）。刷新网页重新建立登录状态也可能产生自动登录记录。旧记录缺失的 IP 和 UA 显示「未记录」。登录记录不保存密码或令牌，删除账号时一并删除。
 
-来源 IP 默认取服务端的直连地址。本地客户端模式显示客户端连接服务端时的出口 IP，新版客户端通过加密通道传递浏览器 UA。若在反向代理后部署，使用 `-trusted-proxies` 或环境变量 `VF_TRUSTED_PROXIES` 指定可信代理的 IP 或 CIDR，多个地址用逗号分隔。例如同机 Caddy 可填 `127.0.0.1,::1`。服务端仅从这些代理读取 `X-Forwarded-For`，从右往左取第一个非可信代理地址。UA 由客户端提供，仅供参考。
+网页模式记录浏览器访问服务端的来源 IP。本地客户端模式记录本地客户端访问服务端的出口 IP，浏览器 UA 经加密通道传递。UA 由客户端提供，仅供参考。
+
+#### 自建反代和多层 CDN 的登录 IP
+
+打开 **管理后台 → 服务器设置 → 登录来源 IP**。配置保存在服务端数据库中，点击「保存设置」立即对新登录生效，无需修改 Docker 配置或重启。
+
+1. 在「可信代理 IP 或网段」填写 Veilfin 实际连接的代理 IP 或 CIDR，多个用英文逗号分隔。同机反代可填 `127.0.0.1,::1`，容器部署请按容器看到的来源地址填写。留空只记录直连 IP。升级前已配置的可信代理会沿用，后台显式清空后停止信任。
+2. 在「CDN / 反向代理透传头」选择上游实际写入的头，或选择「自定义请求头」，输入一个头名，例如 `X-Visitor-IP`。只填写名称，不带冒号和值。
+
+| 预设 | 透传头 |
+|---|---|
+| [Cloudflare](https://developers.cloudflare.com/fundamentals/reference/http-headers/) | `CF-Connecting-IP`、`CF-Connecting-IPv6` |
+| [腾讯云 EdgeOne](https://cloud.tencent.com/document/product/1552/87654) | `EO-Connecting-IP` |
+| [阿里云 CDN / DCDN](https://help.aliyun.com/zh/cdn/user-guide/how-to-obtain-the-real-client-ip-from-the-origin-server)、阿里云 ESA | `Ali-Cdn-Real-Ip`、`Ali-Real-Client-IP` |
+| [Amazon CloudFront](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/adding-cloudfront-headers.html) | `CloudFront-Viewer-Address`（支持带端口的地址） |
+| [Azure Front Door](https://learn.microsoft.com/azure/frontdoor/front-door-http-headers-protocol) | `X-Azure-ClientIP` |
+| [Fastly](https://www.fastly.com/documentation/reference/http/http-headers/Fastly-Client-IP/) | `Fastly-Client-IP` |
+| [Akamai](https://techdocs.akamai.com/delivery-mgr-rules/docs/origin-server) / Cloudflare Enterprise | `True-Client-IP` |
+| 自建反代 | `X-Real-IP` |
+| 通用代理链（腾讯云 CDN、[华为云 CDN](https://support.huaweicloud.com/cdn_faq/cdn_faq_0153.html) 等） | `X-Forwarded-For` |
+
+只对来自可信代理的请求读取透传头。「自动识别」按下拉列表的顺序采用首个有效的单地址头，仅适用于上游会清理所有外部同名头的部署。多层 CDN 推荐指定唯一头名。指定头缺失、重复或无效时，回退到通用代理链。通用模式从右向左解析 `X-Forwarded-For`，到第一个非可信节点为止，需把链中的各层可信代理网段都加入列表。
+
+多层部署时，由最外层入口覆盖访客自行提交的同名头，后续代理仅从可信上游保留这个值。若中间层把它改写成 CDN 节点 IP，服务端无法还原访客 IP。使用 Caddy 时可参考 [Caddy 的可信代理配置](https://caddyserver.com/docs/caddyfile/options#trusted-proxies) 和 [示例](deploy/Caddyfile)。
 
 ### 5. 在线更新
 
@@ -156,7 +179,7 @@ veilfin server -api-base https://cdn.example.com -web-origin https://app.example
 ## 命令
 
 ```
-veilfin server   [-listen 0.0.0.0:8097] [-data ./data] [-media 目录] [-web=false] [-api-base URL] [-web-origin URL] [-ffmpeg 目录] [-tls-cert/-tls-key]
+veilfin server   [-listen 0.0.0.0:8097] [-data ./data] [-media 目录] [-web=false] [-api-base URL] [-web-origin URL] [-trusted-proxies IP或CIDR列表] [-ffmpeg 目录] [-tls-cert/-tls-key]
 veilfin client   -server URL [-server-key 公钥] [-listen 0.0.0.0:8096] [-open=false]
 veilfin keyinfo  [-data ./data]                      显示服务端公钥和指纹
 veilfin backup   [-data ./data] [-out 文件] [-no-assets]   加密备份（口令用 Argon2id 派生，XChaCha20-Poly1305 加密）

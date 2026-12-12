@@ -164,7 +164,11 @@ func hashToken(tok string) []byte {
 
 // 只记录能归属到具体账号的事件。日志写入失败不改变登录结果。
 func (s *Server) recordLogin(c *call, uid int64, method, result string) {
-	event := db.LoginEvent{At: s.now().Unix(), Method: method, Result: result}
+	ua := api.LoginUA(c.req.UA)
+	if ua == "" {
+		ua = api.LoginUA(c.httpReq.UserAgent())
+	}
+	event := db.LoginEvent{At: s.now().Unix(), Method: method, Result: result, IP: s.proxies.loginIP(c.httpReq), UA: ua}
 	if err := s.DB.RecordLogin(context.WithoutCancel(c.ctx), uid, event); err != nil {
 		log.Printf("写入登录记录失败: %v", err)
 	}

@@ -277,6 +277,11 @@ CREATE INDEX login_events_user ON login_events(user_id, occurred_at DESC, id DES
 INSERT INTO login_events(user_id,occurred_at,method,result)
   SELECT id,last_login_at,'legacy','unknown' FROM users WHERE last_login_at > 0;
 `,
+	// v7：旧登录记录没有来源信息，保留为空。
+	`
+ALTER TABLE login_events ADD COLUMN ip TEXT NOT NULL DEFAULT '';
+ALTER TABLE login_events ADD COLUMN ua TEXT NOT NULL DEFAULT '';
+`,
 }
 
 func (d *DB) migrate() error {

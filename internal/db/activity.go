@@ -5,18 +5,20 @@ import (
 	"database/sql"
 )
 
-// 登录记录只保留时间、登录方式和结果，不保存请求内容。
+// LoginEvent 只记录登录来源和结果，不保存登录凭据。
 type LoginEvent struct {
 	ID     int64  `json:"id"`
 	At     int64  `json:"at"`
 	Method string `json:"method"`
 	Result string `json:"result"`
+	IP     string `json:"ip"`
+	UA     string `json:"ua"`
 }
 
 func (d *DB) RecordLogin(ctx context.Context, uid int64, event LoginEvent) error {
 	return d.Tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO login_events(user_id,occurred_at,method,result) VALUES(?,?,?,?)",
-			uid, event.At, event.Method, event.Result); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO login_events(user_id,occurred_at,method,result,ip,ua) VALUES(?,?,?,?,?,?)",
+			uid, event.At, event.Method, event.Result, event.IP, event.UA); err != nil {
 			return err
 		}
 		if event.Result == "success" {
@@ -48,7 +50,7 @@ func (d *DB) LoginHistory(ctx context.Context, q ActivityQuery) ([]LoginEvent, i
 	if err := d.R.QueryRowContext(ctx, "SELECT COUNT(*)"+from, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := d.R.QueryContext(ctx, "SELECT id,occurred_at,method,result"+from+" ORDER BY occurred_at DESC,id DESC LIMIT ? OFFSET ?",
+	rows, err := d.R.QueryContext(ctx, "SELECT id,occurred_at,method,result,ip,ua"+from+" ORDER BY occurred_at DESC,id DESC LIMIT ? OFFSET ?",
 		append(args, q.Limit, q.Offset)...)
 	if err != nil {
 		return nil, 0, err
@@ -57,7 +59,7 @@ func (d *DB) LoginHistory(ctx context.Context, q ActivityQuery) ([]LoginEvent, i
 	out := []LoginEvent{}
 	for rows.Next() {
 		var e LoginEvent
-		if err := rows.Scan(&e.ID, &e.At, &e.Method, &e.Result); err != nil {
+		if err := rows.Scan(&e.ID, &e.At, &e.Method, &e.Result, &e.IP, &e.UA); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, e)

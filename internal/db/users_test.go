@@ -33,6 +33,40 @@ func TestLoginHistoryMigration(t *testing.T) {
 	}
 }
 
+func TestLoginSourceMigration(t *testing.T) {
+	path := PathIn(t.TempDir())
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	id, err := d.CreateUser(ctx, "user", "x", false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.W.Exec(`ALTER TABLE login_events DROP COLUMN ip;
+		ALTER TABLE login_events DROP COLUMN ua;
+		INSERT INTO login_events(user_id,occurred_at,method,result) SELECT id,123,'password','success' FROM users;
+		PRAGMA user_version=6`); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	d, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	event := LoginEvent{At: 456, Method: "resume", Result: "success", IP: "2001:db8::7", UA: "Example Browser/1.0"}
+	if err := d.RecordLogin(ctx, id, event); err != nil {
+		t.Fatal(err)
+	}
+	rows, total, err := d.LoginHistory(ctx, ActivityQuery{ID: id, Limit: 10})
+	if err != nil || total != 2 || len(rows) != 2 || rows[0].IP != event.IP || rows[0].UA != event.UA ||
+		rows[1].IP != "" || rows[1].UA != "" || rows[1].At != 123 || rows[1].Result != "success" {
+		t.Fatalf("登录来源迁移有误: %+v, %v", rows, err)
+	}
+}
+
 func TestReserveAttempt(t *testing.T) {
 	d, err := Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {

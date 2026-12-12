@@ -100,7 +100,9 @@ onMounted(() => load())
           <div v-for="e in data.items" :key="e.id" class="entry login">
             <span>{{ timestamp(e.at) }}</span>
             <span class="muted">{{ methods[e.method] }}</span>
-            <span :class="e.result === 'success' ? 'success' : e.result === 'unknown' ? 'muted' : 'err'">{{ results[e.result] }}</span>
+            <span class="outcome" :class="e.result === 'success' ? 'success' : e.result === 'unknown' ? 'muted' : 'err'">{{ results[e.result] }}</span>
+            <div class="source"><span class="muted">IP</span><bdi class="ip">{{ e.ip || '未记录' }}</bdi></div>
+            <div class="source"><span class="muted">UA</span><bdi class="ua">{{ e.ua || '未记录' }}</bdi></div>
           </div>
         </template>
       </div>
@@ -131,8 +133,11 @@ onMounted(() => load())
 .entry .muted, .total { font-size: 13px; }
 .watch { grid-template-columns: minmax(0, 1fr) auto; overflow-wrap: anywhere; }
 .title, .stats > :first-child { margin-bottom: 4px; }
-.stats, .login > :last-child { text-align: right; }
-.login { grid-template-columns: 1.3fr 1fr auto; }
+.stats, .outcome { text-align: right; }
+.login { grid-template-columns: 1.3fr 1fr auto; row-gap: 5px; }
+.source { grid-column: 1 / -1; display: grid; grid-template-columns: 28px minmax(0, 1fr); font-size: 13px; overflow-wrap: anywhere; user-select: text; }
+.ip { font-family: Consolas, monospace; }
+.ua { color: #bbb; }
 .success { color: var(--accent); }
 .status { text-align: center; padding: 36px 0; }
 .total { margin-right: auto; }
@@ -144,6 +149,6 @@ onMounted(() => load())
   .watch, .login { grid-template-columns: 1fr; gap: 6px; }
   .stats { text-align: left; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; }
   .login { grid-template-columns: 1fr auto; }
-  .login > :last-child { grid-column: 2; grid-row: 1 / 3; }
+  .outcome { grid-column: 2; grid-row: 1 / 3; }
 }
 </style>

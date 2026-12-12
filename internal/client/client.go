@@ -185,7 +185,9 @@ func (c *Client) guard(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; "+
 			"media-src 'self' blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-		next.ServeHTTP(w, r)
+		// 自动登录也可能由状态查询或媒体请求触发，按请求传递，避免跨浏览器混用。
+		ctx := context.WithValue(r.Context(), browserUAKey{}, r.UserAgent())
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

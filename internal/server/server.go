@@ -57,6 +57,8 @@ type Config struct {
 	APIBase string
 	// WebOrigin 是允许跨域访问 API 的前端源（前端与 API 分开部署时使用）。
 	WebOrigin string
+	// TrustedProxies 是可为登录记录提供 X-Forwarded-For 的代理 IP 或网段，逗号分隔。
+	TrustedProxies string
 	// FFmpegDir 指定 ffmpeg 所在目录，为空则在 PATH 中查找。
 	FFmpegDir string
 	Version   string
@@ -84,6 +86,7 @@ const DefaultSetupWindow = 30 * time.Minute
 
 type Server struct {
 	cfg           Config
+	proxies       proxyList
 	ctx           context.Context // 服务端生命周期，后台的备份 / 恢复任务挂在它上面
 	ffInfo        string          // 正在使用的 ffmpeg（内置版本或路径），显示在管理后台
 	id            ed25519.PrivateKey
@@ -113,6 +116,10 @@ type Server struct {
 
 // New 打开数据目录、数据库并初始化各个组件。ctx 结束时后台任务随之停止。
 func New(ctx context.Context, cfg Config) (*Server, error) {
+	proxies, err := parseProxies(cfg.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -131,6 +138,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	ff, ffInfo := findFFmpeg(cfg)
 	s := &Server{
 		cfg:       cfg,
+		proxies:   proxies,
 		ffInfo:    ffInfo,
 		ctx:       ctx,
 		id:        id,
@@ -389,7 +397,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(pt, &req); err != nil {
 		resp = failResp("", &rpcError{api.CodeBadRequest, "请求格式错误"})
 	} else {
-		resp = s.dispatch(r.Context(), ss, &req)
+		resp = s.dispatch(r, ss, &req)
 	}
 	out, err := json.Marshal(resp)
 	if err == nil && len(out) > proto.MaxPlaintext {
@@ -571,10 +579,11 @@ func failResp(rid string, err error) api.Response {
 
 // call 是一次 RPC 调用的上下文。
 type call struct {
-	ctx context.Context
-	ss  *serverSession
-	req *api.Request
-	u   *db.User // 已登录用户（公开方法中可能为 nil）
+	ctx     context.Context
+	httpReq *http.Request
+	ss      *serverSession
+	req     *api.Request
+	u       *db.User // 已登录用户（公开方法中可能为 nil）
 }
 
 func (c *call) bind(v any) error {
@@ -606,7 +615,8 @@ func register(name string, lvl level, fn func(s *Server, c *call) (any, error)) 
 	methods[name] = method{lvl, fn}
 }
 
-func (s *Server) dispatch(ctx context.Context, ss *serverSession, req *api.Request) api.Response {
+func (s *Server) dispatch(r *http.Request, ss *serverSession, req *api.Request) api.Response {
+	ctx := r.Context()
 	now := s.now()
 	rid := req.RID
 	if d := now.Sub(time.UnixMilli(req.TS)); d > rpcSkew || d < -rpcSkew {
@@ -629,7 +639,7 @@ func (s *Server) dispatch(ctx context.Context, ss *serverSession, req *api.Reque
 	if !ok {
 		return failResp(rid, errf(api.CodeNoMethod, "未知方法: %s", req.M))
 	}
-	c := &call{ctx: ctx, ss: ss, req: req}
+	c := &call{ctx: ctx, httpReq: r, ss: ss, req: req}
 	if uid := ss.uid(); uid != 0 {
 		u, err := s.DB.UserByID(ctx, uid)
 		if err == nil && !u.Disabled {

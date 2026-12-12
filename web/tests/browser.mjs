@@ -698,6 +698,9 @@ try {
     await page.click('.activity .tabs button:last-child')
     await page.waitForSelector('.activity .entry.login')
     ok(await page.$eval('.activity', (el) => el.textContent.includes('密码登录') && el.textContent.includes('自动登录')), '登录记录区分密码登录和自动登录')
+    ok(await page.$$eval('.activity .entry.login', (rows) => rows.every((row) =>
+      row.querySelector('.ip')?.textContent === '127.0.0.1' && row.querySelector('.ua')?.textContent === navigator.userAgent)),
+    '网页模式的密码登录和自动登录都显示来源 IP 和浏览器 UA')
     await shot(page, 'admin-user-logins')
     await page.select('.activity select[aria-label="登录结果"]', 'failure')
     await page.waitForFunction(() => document.querySelector('.activity .status')?.textContent.includes('没有符合条件'))
@@ -1167,6 +1170,13 @@ try {
     await shot(mp, 'mobile-user-logins')
     await mp.click('.dialog header button')
     await mp.waitForSelector('.dialog', { hidden: true })
+    await mp.click('table.list tbody tr:first-child .records .logins')
+    await mp.waitForSelector('.activity .entry.login .ua')
+    ok(await mp.$eval('.activity .entries', (el) => el.scrollWidth <= el.clientWidth && el.querySelector('.ua').textContent.includes('Mozilla/')), '移动端登录记录的 UA 可换行显示')
+    await sleep(600)
+    await shot(mp, 'mobile-login-source')
+    await mp.click('.dialog header button')
+    await mp.waitForSelector('.dialog', { hidden: true })
   }
   // ---- 移动端：类型页改为一行一个类型，名称不会被挤成一列；其他页面内容都不超出屏幕 ----
   {
@@ -1282,6 +1292,16 @@ try {
   await lp.click('button[type=submit]')
   await lp.waitForSelector('.topbar', { timeout: 20000 })
   ok(true, '本地模式：登录成功')
+  await lp.goto(localBase + '/#/admin/users', { waitUntil: 'networkidle2' })
+  await lp.waitForSelector('table.list tbody tr:first-child .records .logins')
+  await lp.click('table.list tbody tr:first-child .records .logins')
+  await lp.waitForSelector('.activity .entry.login')
+  ok(await lp.$eval('.activity .entry.login', (row) => row.querySelector('.ip')?.textContent === '127.0.0.1' &&
+    row.querySelector('.ua')?.textContent === navigator.userAgent && row.textContent.includes('密码登录')), '本地模式显示连接 IP 和原始浏览器 UA')
+  await lp.click('.dialog header button')
+  await lp.waitForSelector('.dialog', { hidden: true })
+  await lp.goto(localBase + '/#/', { waitUntil: 'networkidle2' })
+  await lp.waitForSelector('.card')
   ok(await lp.evaluate(() => !navigator.serviceWorker.controller), '本地模式：不使用 Service Worker（由 Go 客户端解密）')
   await playbackTest(lp, localBase, 'local')
   await transcodeTest(lp, localBase, 'local')

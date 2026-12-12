@@ -37,6 +37,11 @@ func TestAdminUserActivity(t *testing.T) {
 	if len(events) != 2 || events[0].Method != "password" || events[0].Result != "success" || events[1].Result != "wrong_password" {
 		t.Fatalf("登录记录顺序或结果错误: %+v", events)
 	}
+	for _, event := range events {
+		if event.IP != "127.0.0.1" || event.UA == "" {
+			t.Fatalf("登录来源缺失: %+v", event)
+		}
+	}
 	logins(db.ActivityQuery{ID: viewer.ID, Since: events[0].At + 1}, 0)
 	if logins(db.ActivityQuery{ID: viewer.ID, Result: "failure"}, 1)[0].ID != events[1].ID {
 		t.Fatal("登录失败筛选不正确")

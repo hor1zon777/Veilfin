@@ -146,6 +146,7 @@ func runServer(args []string) error {
 	web := fs.Bool("web", webEnv != "0" && webEnv != "false", "提供网页模式（浏览器直接访问，手机等无法运行客户端的设备使用），默认开启；-web=false 或 VF_WEB=0 关闭")
 	apiBase := fs.String("api-base", os.Getenv("VF_API_BASE"), "网页模式下前端访问 API 的地址（前端与 API 分开部署时填写）")
 	webOrigin := fs.String("web-origin", os.Getenv("VF_WEB_ORIGIN"), "允许跨域访问 API 的前端地址（前端与 API 分开部署时填写）")
+	trustedProxies := fs.String("trusted-proxies", os.Getenv("VF_TRUSTED_PROXIES"), "登录 IP 可信代理列表（IP 或 CIDR，逗号分隔，默认不信任转发头）")
 	ffdir := fs.String("ffmpeg", os.Getenv("VF_FFMPEG"), "ffmpeg / ffprobe 所在目录，默认在 PATH 中查找，找不到时使用内置版本（如有）")
 	tlsCert := fs.String("tls-cert", os.Getenv("VF_TLS_CERT"), "TLS 证书文件（可选）")
 	tlsKey := fs.String("tls-key", os.Getenv("VF_TLS_KEY"), "TLS 私钥文件（可选）")
@@ -163,7 +164,7 @@ func runServer(args []string) error {
 	cfg := server.Config{
 		DataDir: *data, InitialMedia: *media, Web: *web, APIBase: strings.TrimRight(*apiBase, "/"),
 		WebOrigin: strings.TrimRight(*webOrigin, "/"), FFmpegDir: *ffdir, Version: version,
-		UpdateRepo: os.Getenv("VF_UPDATE_REPO"),
+		TrustedProxies: *trustedProxies, UpdateRepo: os.Getenv("VF_UPDATE_REPO"),
 	}
 	// 在线更新：替换程序文件后关闭服务端，再用新程序重新启动进程
 	var reexec atomic.Bool

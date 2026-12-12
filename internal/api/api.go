@@ -1,7 +1,10 @@
 // Package api 定义加密通道内传输的 RPC 消息结构，服务端和客户端共用。
 package api
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // Request 是加密信封里的请求明文。
 type Request struct {
@@ -9,6 +12,15 @@ type Request struct {
 	RID string          `json:"rid"` // 随机请求 ID，用于防重放
 	M   string          `json:"m"`   // 方法名
 	P   json.RawMessage `json:"p,omitempty"`
+	UA  string          `json:"ua,omitempty"` // 本地客户端仅在登录时通过加密通道传递浏览器 UA
+}
+
+// LoginUA 限制每条记录的长度，并将换行等控制字符折叠成空格。
+func LoginUA(ua string) string {
+	if len(ua) > 1024 {
+		ua = ua[:1024]
+	}
+	return strings.Join(strings.Fields(strings.ToValidUTF8(ua, "")), " ")
 }
 
 // Response 是加密信封里的响应明文。

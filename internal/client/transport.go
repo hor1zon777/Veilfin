@@ -23,6 +23,8 @@ const sessionRefreshAge = 23 * time.Hour
 
 var errSessionGone = errors.New("会话已失效")
 
+type browserUAKey struct{}
+
 // RPCError 是服务端返回的业务错误。
 type RPCError struct {
 	Code string
@@ -197,7 +199,13 @@ func (t *transport) callOn(ctx context.Context, s *proto.Session, method string,
 	t.mu.Lock()
 	off := t.clockOff
 	t.mu.Unlock()
-	pt, err := json.Marshal(api.Request{TS: time.Now().Add(off).UnixMilli(), RID: rid, M: method, P: p})
+	req := api.Request{TS: time.Now().Add(off).UnixMilli(), RID: rid, M: method, P: p}
+	switch method {
+	case "auth.login", "auth.resume", "setup.create":
+		ua, _ := ctx.Value(browserUAKey{}).(string)
+		req.UA = api.LoginUA(ua)
+	}
+	pt, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}

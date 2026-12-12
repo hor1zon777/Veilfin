@@ -5,7 +5,41 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"veilfin/internal/library"
 )
+
+func TestScanScheduleSettings(t *testing.T) {
+	e := newEnv(t)
+	admin := e.setupAdmin()
+	st := library.Settings{ScanIntervalMinutes: 15}
+	admin.must("admin.settings.set", st, &st)
+	admin.must("admin.libs.create", map[string]any{"name": "测试", "kind": "home", "paths": []string{e.mediaDir}}, nil)
+	e.waitIdle()
+	check := func(want func(time.Time) int64) {
+		t.Helper()
+		var libs []struct{ LastScanAt, NextScanAt int64 }
+		admin.must("admin.libs.list", nil, &libs)
+		if len(libs) != 1 || libs[0].LastScanAt == 0 || libs[0].NextScanAt != want(time.Unix(libs[0].LastScanAt, 0)) {
+			t.Fatalf("下次扫描时间不正确: %+v", libs)
+		}
+	}
+	check(func(last time.Time) int64 { return last.Add(15 * time.Minute).Unix() })
+	st.ScanDailyAt = "24:00"
+	admin.expectCode("admin.settings.set", st, "bad_request")
+	check(func(last time.Time) int64 { return last.Add(15 * time.Minute).Unix() })
+	st.ScanDailyAt = "00:00"
+	admin.must("admin.settings.set", st, &st)
+	if st.ScanIntervalMinutes != 0 || st.ScanDailyAt != "00:00" {
+		t.Fatalf("每日计划没有替换间隔计划: %+v", st)
+	}
+	check(func(last time.Time) int64 {
+		return time.Date(last.Year(), last.Month(), last.Day()+1, 0, 0, 0, 0, time.Local).Unix()
+	})
+	st.ScanDailyAt = ""
+	admin.must("admin.settings.set", st, nil)
+	check(func(time.Time) int64 { return 0 })
+}
 
 type scanProgress struct {
 	LibraryID  int64  `json:"libraryId"`

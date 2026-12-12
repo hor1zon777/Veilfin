@@ -39,14 +39,16 @@ var skipDirs = map[string]bool{"@eaDir": true, "#recycle": true, "$RECYCLE.BIN":
 
 // Settings 是可以在管理后台修改的系统设置。
 type Settings struct {
-	ServerName        string `json:"serverName"`
-	TMDBKey           string `json:"tmdbKey"`
-	TMDBLang          string `json:"tmdbLang"`
-	MetaTubeURL       string `json:"metatubeUrl"`
-	MetaTubeToken     string `json:"metatubeToken"`
-	ScraperProxy      string `json:"scraperProxy"`
-	ScanIntervalHours int    `json:"scanIntervalHours"`
-	WatchEnabled      bool   `json:"watchEnabled"`
+	ServerName          string `json:"serverName"`
+	TMDBKey             string `json:"tmdbKey"`
+	TMDBLang            string `json:"tmdbLang"`
+	MetaTubeURL         string `json:"metatubeUrl"`
+	MetaTubeToken       string `json:"metatubeToken"`
+	ScraperProxy        string `json:"scraperProxy"`
+	ScanIntervalHours   int    `json:"scanIntervalHours"`
+	ScanIntervalMinutes int    `json:"scanIntervalMinutes"`
+	ScanDailyAt         string `json:"scanDailyAt"` // 服务端本地时间 HH:mm
+	WatchEnabled        bool   `json:"watchEnabled"`
 	// KeepPageTitle 为真时，播放视频不会把浏览器标签页标题改成视频名称
 	KeepPageTitle bool `json:"keepPageTitle"`
 	// AutoCheckUpdate 为真时服务端定时访问 GitHub 检查新版本（只检查，不自动安装）
@@ -88,11 +90,12 @@ type Service struct {
 	// NewProvider 允许测试替换刮削数据源。
 	NewProvider func(kind string, s Settings) (scraper.Provider, error)
 
-	baseCtx  context.Context // 服务的生命周期（目录监听等长期任务挂在它上面，而不是某个请求上）
-	mu       sync.Mutex
-	settings *Settings
-	watcher  *watcher
-	progress progressSet
+	baseCtx         context.Context // 服务的生命周期（目录监听等长期任务挂在它上面，而不是某个请求上）
+	mu              sync.Mutex
+	settings        *Settings
+	watcher         *watcher
+	progress        progressSet
+	scheduleChanged chan struct{}
 
 	scanMu   sync.Mutex
 	scanning map[int64]*rescan // 正在扫描的媒体库；同一个库同时只跑一次扫描
@@ -141,13 +144,14 @@ type rescan struct {
 
 func New(ctx context.Context, d *db.DB, ff *media.Tools, assetDir string) *Service {
 	s := &Service{
-		DB:       d,
-		FF:       ff,
-		AssetDir: assetDir,
-		Main:     tasks.New(ctx, "元数据", DefaultMetadataWorkers),
-		Heavy:    tasks.New(ctx, "预览图", 1),
-		baseCtx:  ctx,
-		scanning: map[int64]*rescan{},
+		DB:              d,
+		FF:              ff,
+		AssetDir:        assetDir,
+		Main:            tasks.New(ctx, "元数据", DefaultMetadataWorkers),
+		Heavy:           tasks.New(ctx, "预览图", 1),
+		baseCtx:         ctx,
+		scanning:        map[int64]*rescan{},
+		scheduleChanged: make(chan struct{}, 1),
 	}
 	s.NewProvider = s.defaultProvider
 	st := s.Settings(ctx)
@@ -173,15 +177,14 @@ func (s *Service) Settings(ctx context.Context) Settings {
 	if v, err := s.DB.GetSetting(ctx, "config"); err == nil && v != "" {
 		json.Unmarshal([]byte(v), &st)
 	}
+	st.normalizeSchedule()
 	st.normalizeWorkers()
 	s.settings = &st
 	return st
 }
 
 func (s *Service) SaveSettings(ctx context.Context, st Settings) error {
-	if st.ScanIntervalHours < 0 {
-		st.ScanIntervalHours = 0
-	}
+	st.normalizeSchedule()
 	st.normalizeWorkers()
 	b, _ := json.Marshal(st)
 	if err := s.DB.SetSetting(ctx, "config", string(b)); err != nil {
@@ -191,6 +194,10 @@ func (s *Service) SaveSettings(ctx context.Context, st Settings) error {
 	s.settings = &st
 	s.mu.Unlock()
 	s.Main.SetWorkers(st.MetadataWorkers)
+	select {
+	case s.scheduleChanged <- struct{}{}:
+	default: // 已有待处理的变更，调度器会读取最新设置
+	}
 	return nil
 }
 
@@ -367,6 +374,8 @@ func (s *Service) scanLibrary(ctx context.Context, libID int64, refresh bool) er
 					// 内容变了：换新的对象 ID，让 CDN 上的旧缓存自然失效
 					if err := s.DB.ReplaceVideoFile(ctx, ex.ID, info.Size(), mtime, mediacrypt.NewID(), mime); err != nil {
 						log.Printf("更新 %s 失败: %v", path, err)
+					} else {
+						s.progress.update(lib.ID, func(t *scanTrack) { t.p.Changed++ })
 					}
 				}
 				return nil
@@ -423,19 +432,23 @@ func (s *Service) scanLibrary(ctx context.Context, libID int64, refresh bool) er
 		s.RemoveAssets(files)
 		s.progress.update(lib.ID, func(t *scanTrack) { t.p.Removed++ })
 	}
-	s.DB.TouchLibraryScan(ctx, lib.ID)
+	if err := s.DB.TouchLibraryScan(ctx, lib.ID); err != nil {
+		return err
+	}
 
-	need := db.StateProbed | db.StateLocalMeta | db.StateThumb | db.StateSubs
+	need := db.StateLocalMeta
+	if s.FF != nil {
+		need |= db.StateProbed | db.StateThumb | db.StateSubs
+	}
 	if lib.Scraper != "" && lib.Scraper != "none" {
 		need |= db.StateScraped
+	}
+	if refresh {
+		need = 1 << 30 // 这一位从不设置，等于取全部
 	}
 	ids, err := s.DB.ItemsNeedingWork(ctx, lib.ID, need)
 	if err != nil {
 		return err
-	}
-	if refresh {
-		all, _ := s.DB.ItemsNeedingWork(ctx, lib.ID, 1<<30) // 1<<30 这一位从不设置，等于取全部
-		ids = all
 	}
 	pending := map[int64]bool{}
 	for _, id := range ids {
@@ -638,8 +651,13 @@ func (s *Service) ProcessItem(ctx context.Context, id int64, refresh bool) error
 		hasLocal = it.MetaSource == "nfo" || it.MetaSource == "json"
 	}
 
-	if lib.Scraper != "" && lib.Scraper != "none" && need(db.StateScraped) && !hasLocal {
-		if err := s.Scrape(ctx, id, "", false); err != nil && !errors.Is(err, scraper.ErrNoMatch) {
+	if lib.Scraper != "" && lib.Scraper != "none" && need(db.StateScraped) {
+		if hasLocal {
+			// 本地元数据优先，后续增量扫描不再为跳过的刮削重复排队。
+			if err := s.DB.AddScanState(ctx, id, db.StateScraped); err != nil {
+				return err
+			}
+		} else if err := s.Scrape(ctx, id, "", false); err != nil && !errors.Is(err, scraper.ErrNoMatch) {
 			return fmt.Errorf("刮削 %s: %w", filepath.Base(it.Path), err)
 		}
 	}
@@ -1025,35 +1043,4 @@ func (s *Service) GenerateTrickplay(ctx context.Context, id int64) error {
 	}
 	s.RemoveAssets(old)
 	return nil
-}
-
-// ---- 定时扫描 ----
-
-// RunScheduler 启动时扫描一次所有媒体库，之后按设置的间隔定时扫描，并维护目录监听。
-func (s *Service) RunScheduler(ctx context.Context) {
-	libs, _ := s.DB.ListLibraries(ctx)
-	for _, l := range libs {
-		s.EnqueueScan(l.ID, false)
-	}
-	s.RestartWatcher()
-	t := time.NewTicker(10 * time.Minute)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			s.stopWatcher()
-			return
-		case <-t.C:
-			st := s.Settings(ctx)
-			if st.ScanIntervalHours <= 0 {
-				continue
-			}
-			libs, _ := s.DB.ListLibraries(ctx)
-			for _, l := range libs {
-				if time.Since(time.Unix(l.LastScanAt, 0)) >= time.Duration(st.ScanIntervalHours)*time.Hour {
-					s.EnqueueScan(l.ID, false)
-				}
-			}
-		}
-	}
 }

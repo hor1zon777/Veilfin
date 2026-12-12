@@ -766,6 +766,23 @@ try {
     await page.goto(webBase + path, { waitUntil: 'networkidle2' })
     await sleep(1200)
     await shot(page, `web-${name}`)
+    if (name === 'admin-libraries') {
+      ok(await page.$eval('.lib', (el) => el.textContent.includes('下次')), '媒体库显示下一次定时增量扫描时间')
+    }
+    if (name === 'admin-server') {
+      const scanConfig = () => page.$eval('#scan', (el) => [el.querySelector('select').value, el.querySelector('.interval')?.value].join(':'))
+      ok((await scanConfig()) === 'hours:6', '默认每 6 小时增量扫描')
+      await page.select('#scan-mode', 'daily')
+      ok(!!(await page.$('#scan input[type=time]')), '每天定时模式显示时间选择器')
+      await page.select('#scan-mode', 'minutes')
+      await page.$eval('#scan .interval', (el) => (el.value = ''))
+      await page.type('#scan .interval', '15')
+      await page.click('form.settings .actions button')
+      await page.waitForFunction(() => document.querySelector('.toasts')?.textContent.includes('设置已保存'))
+      await page.reload({ waitUntil: 'networkidle2' })
+      await page.waitForSelector('#scan .interval')
+      ok((await scanConfig()) === 'minutes:15', '保存后重新加载仍按 15 分钟间隔扫描')
+    }
     if (name === 'settings') {
       const conn = await page.$eval('.kv', (e) => e.textContent).catch(() => '')
       ok(conn.includes('ML-KEM-768'), '网页模式：设置页显示后量子加密套件')

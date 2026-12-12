@@ -37,7 +37,8 @@ func init() {
 	})
 	register("admin.settings.get", admin, func(s *Server, c *call) (any, error) {
 		st := s.Lib.Settings(c.ctx)
-		return map[string]any{"settings": st, "ffmpeg": s.Lib.FF != nil, "ffmpegInfo": s.ffInfo, "encoders": s.encoderInfo(c.ctx)}, nil
+		return map[string]any{"settings": st, "ffmpeg": s.Lib.FF != nil, "ffmpegInfo": s.ffInfo, "encoders": s.encoderInfo(c.ctx),
+			"serverZone": time.Now().Format("MST (UTC-07:00)")}, nil
 	})
 	register("admin.settings.set", admin, rpcSettingsSet)
 	register("admin.stats", admin, rpcStats)
@@ -229,7 +230,8 @@ func rpcUsersDelete(s *Server, c *call) (any, error) {
 
 type libAdmin struct {
 	*db.Library
-	Count int `json:"count"`
+	Count      int   `json:"count"`
+	NextScanAt int64 `json:"nextScanAt"`
 }
 
 func rpcLibsList(s *Server, c *call) (any, error) {
@@ -242,8 +244,9 @@ func rpcLibsList(s *Server, c *call) (any, error) {
 		return nil, err
 	}
 	out := make([]libAdmin, 0, len(libs))
+	st := s.Lib.Settings(c.ctx)
 	for _, l := range libs {
-		out = append(out, libAdmin{Library: l, Count: counts[l.ID]})
+		out = append(out, libAdmin{Library: l, Count: counts[l.ID], NextScanAt: st.NextScanAt(l.LastScanAt)})
 	}
 	return out, nil
 }
@@ -444,6 +447,11 @@ func rpcSettingsSet(s *Server, c *call) (any, error) {
 	}
 	if strings.TrimSpace(st.ServerName) == "" {
 		st.ServerName = "Veilfin"
+	}
+	if st.ScanDailyAt != "" {
+		if _, err := time.Parse("15:04", st.ScanDailyAt); err != nil || len(st.ScanDailyAt) != 5 {
+			return nil, errf(api.CodeBadRequest, "请使用 24 小时制填写每日扫描时间（HH:mm）")
+		}
 	}
 	if st.ScraperProxy != "" {
 		if _, err := scraper.NewHTTP(st.ScraperProxy); err != nil {

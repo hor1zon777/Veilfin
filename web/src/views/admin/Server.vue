@@ -10,6 +10,10 @@ const encoders = ref([]) // 实际可用的 H.264 编码器（服务端试编码
 const busy = ref(false)
 const info = ref(null)
 const serverUrl = ref('')
+const serverZone = ref('')
+const scanMode = ref('off')
+const scanEvery = ref(6)
+const scanAt = ref('03:00')
 
 // 本地客户端的启动命令：固定信任当前服务端公钥
 const clientCmd = computed(() =>
@@ -26,6 +30,11 @@ onMounted(async () => {
   try {
     const r = await rpc('admin.settings.get')
     s.value = r.settings
+    serverZone.value = r.serverZone
+    const { scanDailyAt, scanIntervalMinutes, scanIntervalHours } = r.settings
+    scanMode.value = scanDailyAt ? 'daily' : scanIntervalMinutes ? 'minutes' : scanIntervalHours ? 'hours' : 'off'
+    scanEvery.value = scanIntervalMinutes || scanIntervalHours || 6
+    scanAt.value = scanDailyAt || '03:00'
     ffmpeg.value = r.ffmpeg
     ffmpegInfo.value = r.ffmpegInfo
     encoders.value = r.encoders || []
@@ -39,7 +48,9 @@ async function save() {
   try {
     s.value = await rpc('admin.settings.set', {
       ...s.value,
-      scanIntervalHours: Number(s.value.scanIntervalHours) || 0,
+      scanIntervalHours: scanMode.value === 'hours' ? scanEvery.value : 0,
+      scanIntervalMinutes: scanMode.value === 'minutes' ? scanEvery.value : 0,
+      scanDailyAt: scanMode.value === 'daily' ? scanAt.value : '',
       metadataWorkers: Math.round(Number(s.value.metadataWorkers)) || 4,
       trickplayWorkers: Math.round(Number(s.value.trickplayWorkers)) || 4,
       transcodeMax: Math.round(Number(s.value.transcodeMax)) || 2,
@@ -76,19 +87,38 @@ async function save() {
         </div>
       </section>
 
+      <section id="scan" class="card-panel d2">
+        <h2>媒体库扫描</h2>
+        <div class="field">
+          <label for="scan-mode">定时增量扫描</label>
+          <div class="row">
+            <select id="scan-mode" v-model="scanMode" class="input short">
+              <option value="off">关闭</option>
+              <option value="minutes">按分钟间隔</option>
+              <option value="hours">按小时间隔</option>
+              <option value="daily">每天定时</option>
+            </select>
+            <input v-if="scanMode === 'daily'" v-model="scanAt" class="input short" type="time" required aria-label="每日扫描时间" />
+            <label v-else-if="scanMode !== 'off'" class="row">
+              每 <input v-model.number="scanEvery" class="input interval" type="number" min="1" step="1" required inputmode="numeric" aria-label="扫描间隔" />
+              {{ scanMode === 'minutes' ? '分钟' : '小时' }}
+            </label>
+          </div>
+          <span v-if="scanMode === 'daily'" class="hint">按服务器时间执行（{{ serverZone }}）。</span>
+          <span v-else-if="scanMode !== 'off'" class="hint">从各媒体库上次扫描时间起算。保存后，已到期的媒体库会自动扫描。</span>
+          <span class="hint">自动同步新增、修改和删除的视频，跳过已处理且未变化的条目。关闭定时扫描后，服务启动时仍会扫描一次。</span>
+        </div>
+        <label class="check"><input v-model="s.watchEnabled" type="checkbox" /> 监听目录变化，自动触发增量扫描</label>
+      </section>
+
       <section class="card-panel d2">
         <h2>常规</h2>
         <div class="field"><label>服务器名称</label><input v-model="s.serverName" class="input" /></div>
-        <div class="field">
-          <label>定时扫描间隔（小时，0 表示关闭）</label>
-          <input v-model="s.scanIntervalHours" class="input short" inputmode="numeric" />
-        </div>
         <div class="field">
           <label>元数据处理线程数（1–32）</label>
           <input v-model="s.metadataWorkers" class="input short" type="number" min="1" max="32" step="1" inputmode="numeric" />
           <span class="hint">同时刮削、下载封面、截图的条目数，默认 4。刮削服务限流或服务器性能较弱时可以调低；修改后立即生效。</span>
         </div>
-        <label class="check"><input v-model="s.watchEnabled" type="checkbox" /> 监听目录变化，自动扫描新增 / 删除的文件</label>
         <div class="field">
           <label>进度条预览图生成线程数（1–16）</label>
           <input v-model="s.trickplayWorkers" class="input short" type="number" min="1" max="16" step="1" inputmode="numeric" />
@@ -161,6 +191,7 @@ async function save() {
 .settings { max-width: 760px; display: grid; gap: 14px; }
 h2 { font-size: 16px; margin-bottom: 14px; }
 .short { max-width: 200px; }
+.interval { width: 96px; }
 select.short { width: auto; max-width: 100%; }
 .check { display: flex; margin-bottom: 8px; }
 .sub { margin: 2px 0 12px 24px; }

@@ -14,6 +14,7 @@ type ScanProgress struct {
 	Refresh    bool   `json:"refresh"`
 	Found      int    `json:"found"`   // 扫描到的视频文件数
 	Added      int    `json:"added"`   // 新增的条目
+	Changed    int    `json:"changed"` // 文件发生变化的条目
 	Removed    int    `json:"removed"` // 删除的条目（文件已不存在）
 	Total      int    `json:"total"`   // 需要处理的条目数
 	Done       int    `json:"done"`    // 已处理的条目数
@@ -48,6 +49,13 @@ func (ps *progressSet) init() {
 }
 
 func (t *scanTrack) active() bool { return t.p.Phase != "done" && t.p.Phase != "failed" }
+
+func (ps *progressSet) active(libID int64) bool {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	t := ps.tracks[libID]
+	return t != nil && t.active()
+}
 
 // queued 在扫描加入队列时调用；正在进行的扫描不重置。
 func (ps *progressSet) queued(libID int64, refresh bool) {

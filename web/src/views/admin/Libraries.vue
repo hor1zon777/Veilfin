@@ -27,6 +27,7 @@ const recent = ref({}) // 媒体库 ID → 结束时间（本地），用于“�
 const isActive = (p) => p && p.phase !== 'done' && p.phase !== 'failed'
 let timer = 0
 let alive = true
+let progressLoaded = false
 
 async function loadProgress() {
   clearTimeout(timer)
@@ -36,7 +37,9 @@ async function loadProgress() {
     for (const p of list) next[p.libraryId] = p
     let finished = false
     for (const [id, p] of Object.entries(next)) {
-      if (!isActive(p) && isActive(progress.value[id])) {
+      // 增量扫描可能在两次轮询之间就已完成。
+      const prev = progress.value[id]
+      if (!isActive(p) && (isActive(prev) || (progressLoaded && p.ended !== prev?.ended))) {
         recent.value[id] = Date.now()
         finished = true
         const l = libs.value.find((x) => x.id === Number(id))
@@ -44,6 +47,7 @@ async function loadProgress() {
       }
     }
     progress.value = next
+    progressLoaded = true
     if (finished) load() // 刷新视频数和上次扫描时间
   } catch {}
   if (!alive) return
@@ -138,6 +142,7 @@ async function doDelete() {
     <div class="row head">
       <span class="muted">媒体库目录在服务器上，支持 mp4 / m4v / mov / webm。</span>
       <div class="spacer" />
+      <router-link class="btn" to="/admin/server"><Icon name="settings" :size="18" /> 定时增量扫描</router-link>
       <button class="btn primary" @click="openNew">添加媒体库</button>
     </div>
     <div v-if="!libs.length" class="card-panel empty">还没有媒体库，点击右上角添加。</div>
@@ -149,6 +154,7 @@ async function doDelete() {
         </div>
         <div v-for="p in l.paths" :key="p" class="path">{{ p }}</div>
         <div class="muted small">上次扫描：{{ l.lastScanAt ? fmtDateTime(l.lastScanAt) : '从未' }}</div>
+        <div class="muted small">下次扫描：{{ !l.nextScanAt ? '定时扫描已关闭' : isActive(progress[l.id]) || !l.lastScanAt ? '扫描后更新' : fmtDateTime(l.nextScanAt) }}</div>
         <div class="expand" :class="{ open: now && shown(l.id) }">
           <div>
             <ScanProgress v-if="display(l.id)" :p="display(l.id)" />
@@ -157,11 +163,10 @@ async function doDelete() {
         <div class="row ops">
           <button class="btn" :disabled="isActive(progress[l.id])" @click="scan(l, false)">
             <Icon name="refresh" :size="18" class="spin-icon" :class="{ on: isActive(progress[l.id]) }" />
-            {{ isActive(progress[l.id]) ? '扫描中' : '扫描' }}
+            {{ isActive(progress[l.id]) ? '扫描中' : '增量扫描' }}
           </button>
           <button class="btn" :disabled="isActive(progress[l.id])" @click="scan(l, true)">刷新元数据</button>
           <button class="btn" @click="openEdit(l)"><Icon name="edit" :size="18" /> 编辑</button>
-          <div class="spacer" />
           <button class="btn ghost err" @click="del = l">删除</button>
         </div>
       </div>
@@ -188,6 +193,8 @@ async function doDelete() {
 <style scoped>
 .head { margin-bottom: 14px; }
 .libs { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 14px; }
+.ops .btn { padding: 0 12px; }
+.ops .err { margin-left: auto; }
 @media (max-width: 500px) { .libs { grid-template-columns: 1fr; } }
 @media (max-width: 600px) {
   .head .btn { width: 100%; justify-content: center; }

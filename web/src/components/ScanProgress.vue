@@ -43,8 +43,9 @@ const detail = computed(() => {
   if (p.phase === 'failed') return p.err
   const parts = []
   if (p.added) parts.push(`新增 ${p.added}`)
+  if (p.changed) parts.push(`更新 ${p.changed}`)
   if (p.removed) parts.push(`移除 ${p.removed}`)
-  if (p.phase === 'done' && p.total > p.added) parts.push(`${p.refresh ? '重新处理' : '处理'}了 ${p.total} 个`)
+  if (p.phase === 'done' && (p.refresh || p.total > p.added + (p.changed || 0)) && p.total) parts.push(`${p.refresh ? '重新处理' : '处理'}了 ${p.total} 个`)
   if (p.failed) parts.push(`${p.failed} 个处理失败`)
   if (p.phase === 'done' && !parts.length) parts.push('没有变化')
   return parts.join(' · ')

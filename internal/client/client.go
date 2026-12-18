@@ -52,6 +52,10 @@ type Client struct {
 	pfMu        sync.Mutex
 	prefetching map[string]bool
 
+	captchaMu      sync.Mutex
+	captchaOrigin  string
+	captchaChecked time.Time
+
 	// Warning 是需要提示用户的安全信息（例如首次信任了服务端公钥）。
 	Warning string
 }
@@ -155,7 +159,14 @@ func saveKnown(path string, known map[string]string) error {
 // Handler 返回 HTTP 处理器。每个浏览器需要自己登录。
 func (c *Client) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /", webui.Handler(func(*http.Request) []byte { return []byte(`{"mode":"local"}`) }))
+	mux.Handle("GET /", webui.Handler(func(*http.Request) []byte {
+		cfg := map[string]any{"mode": "local"}
+		if origin := c.getCaptchaOrigin(); origin != "" {
+			cfg["captchaService"] = origin
+		}
+		b, _ := json.Marshal(cfg)
+		return b
+	}))
 	mux.HandleFunc("POST /api/rpc", c.handleRPC)
 	mux.HandleFunc("GET /api/status", c.handleStatus)
 	mux.HandleFunc("GET /b/{id}", c.handleBlob)
@@ -179,16 +190,113 @@ func (c *Client) guard(next http.Handler) http.Handler {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+		// 自动登录也可能由状态查询或媒体请求触发，按请求传递，避免跨浏览器混用。
+		ctx := context.WithValue(r.Context(), browserUAKey{}, r.UserAgent())
+		if r.Method == http.MethodGet && (r.URL.Path == "/" || r.URL.Path == "/index.html" || r.URL.Path == "/config.json") {
+			c.refreshCaptchaOrigin(ctx, w, r)
+		}
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; "+
-			"media-src 'self' blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-		// 自动登录也可能由状态查询或媒体请求触发，按请求传递，避免跨浏览器混用。
-		ctx := context.WithValue(r.Context(), browserUAKey{}, r.UserAgent())
+		h.Set("Content-Security-Policy", c.localCSP())
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func (c *Client) localCSP() string {
+	scriptSrc := "'self'"
+	frameSrc := ""
+	if origin := c.getCaptchaOrigin(); origin != "" {
+		scriptSrc += " " + origin
+		frameSrc = "frame-src " + origin + "; "
+	}
+	return "default-src 'self'; script-src " + scriptSrc + "; style-src 'self'; img-src 'self' data: blob:; " +
+		"media-src 'self' blob:; connect-src 'self'; worker-src 'self'; " + frameSrc + "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+}
+
+func (c *Client) getCaptchaOrigin() string {
+	c.captchaMu.Lock()
+	defer c.captchaMu.Unlock()
+	return c.captchaOrigin
+}
+
+func (c *Client) setCaptchaOrigin(raw string) {
+	origin := sanitizeCaptchaOrigin(raw)
+	c.captchaMu.Lock()
+	c.captchaOrigin = origin
+	c.captchaChecked = time.Now()
+	c.captchaMu.Unlock()
+}
+
+func sanitizeCaptchaOrigin(raw string) string {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n;,'\"<>\\") {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return ""
+	}
+	loopback := host == "localhost" || host == "127.0.0.1" || host == "::1"
+	if scheme != "https" && !(loopback && scheme == "http") {
+		return ""
+	}
+	return scheme + "://" + strings.ToLower(u.Host)
+}
+
+func (c *Client) refreshCaptchaOrigin(ctx context.Context, w http.ResponseWriter, r *http.Request) {
+	c.captchaMu.Lock()
+	fresh := !c.captchaChecked.IsZero() && time.Since(c.captchaChecked) < 5*time.Second
+	c.captchaMu.Unlock()
+	if fresh {
+		return
+	}
+	b := c.browserFor(w, r)
+	qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	raw, err := b.tr.Call(qctx, "sys.info", nil)
+	if err != nil {
+		return
+	}
+	c.syncCaptchaFromSysInfo(raw)
+}
+
+func (c *Client) syncCaptchaFromSysInfo(raw json.RawMessage) {
+	var info struct {
+		Captcha struct {
+			Enabled bool   `json:"enabled"`
+			Service string `json:"service"`
+		} `json:"captcha"`
+	}
+	if json.Unmarshal(raw, &info) != nil {
+		return
+	}
+	if info.Captcha.Enabled {
+		c.setCaptchaOrigin(info.Captcha.Service)
+	} else {
+		c.setCaptchaOrigin("")
+	}
+}
+
+func (c *Client) syncCaptchaFromSettings(raw json.RawMessage) {
+	var st struct {
+		CaptchaEnabled bool   `json:"captchaEnabled"`
+		CaptchaService string `json:"captchaService"`
+	}
+	if json.Unmarshal(raw, &st) != nil {
+		return
+	}
+	if st.CaptchaEnabled {
+		c.setCaptchaOrigin(st.CaptchaService)
+	} else {
+		c.setCaptchaOrigin("")
+	}
 }
 
 type localResp struct {
@@ -267,6 +375,10 @@ func (c *Client) handleRPC(w http.ResponseWriter, r *http.Request) {
 		}
 		b.tr.setAuth(lr.Token, true)
 		raw = lr.Me
+	case "sys.info":
+		c.syncCaptchaFromSysInfo(raw)
+	case "admin.settings.set":
+		c.syncCaptchaFromSettings(raw)
 	}
 	data, err := c.rewriteRefs(b, raw)
 	if err != nil {

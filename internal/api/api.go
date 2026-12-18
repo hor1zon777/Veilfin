@@ -42,6 +42,7 @@ const (
 	CodeReplay       = "replay"
 	CodeClockSkew    = "clock_skew"
 	CodeTooMany      = "too_many"
+	CodeCaptcha      = "captcha_required"
 	CodeInternal     = "internal"
 	CodeNoMethod     = "no_method"
 	CodeSetup        = "needs_setup"

@@ -119,7 +119,7 @@ table.list tr:hover td { background: rgba(255,255,255,.03); }
 .auth-page { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px;
   background: radial-gradient(ellipse at top, #1d2a1c 0%, var(--bg) 60%); background-size: 140% 140%; animation: drift 18s ease-in-out infinite alternate; }
 @keyframes drift { from { background-position: 30% 0%; } to { background-position: 70% 20%; } }
-.auth-box { width: 380px; max-width: 100%; background: rgba(32,32,32,.8); padding: 32px; border-radius: 20px; box-shadow: 0 30px 80px rgba(0,0,0,.5);
+.auth-box { width: 400px; max-width: 100%; background: rgba(32,32,32,.8); padding: 32px; border-radius: 20px; box-shadow: 0 30px 80px rgba(0,0,0,.5);
   border: 0.5px solid rgba(255,255,255,.08); backdrop-filter: saturate(180%) blur(30px); -webkit-backdrop-filter: saturate(180%) blur(30px);
   animation: sheet-in .7s var(--spring-bouncy) backwards; }
 .auth-box > * { animation: rise-in .6s var(--spring) backwards; }

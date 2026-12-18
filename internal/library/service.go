@@ -66,6 +66,12 @@ type Settings struct {
 	TranscodeEncoder string `json:"transcodeEncoder"`
 	// TranscodeMax 是同时转码的播放数上限
 	TranscodeMax int `json:"transcodeMax"`
+	// ProofGate 登录验证码配置
+	CaptchaEnabled bool   `json:"captchaEnabled"`
+	CaptchaService string `json:"captchaService"`
+	CaptchaSite    string `json:"captchaSite"`
+	CaptchaSecret  string `json:"captchaSecret"`
+	CaptchaAction  string `json:"captchaAction"`
 }
 
 // 元数据处理、预览图生成线程数的默认值和上限

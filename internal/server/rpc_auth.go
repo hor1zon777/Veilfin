@@ -24,6 +24,7 @@ func init() {
 		return map[string]int64{"time": s.now().UnixMilli()}, nil
 	})
 	register("setup.create", public, rpcSetup)
+	register("auth.captchaChallenge", public, rpcCaptchaChallenge)
 	register("auth.login", public, rpcLogin)
 	register("auth.resume", public, rpcResume)
 	register("auth.logout", public, rpcLogout)
@@ -100,6 +101,7 @@ func rpcSysInfo(s *Server, c *call) (any, error) {
 		// 服务端身份公钥本来就是公开的（GET /k），给管理员复制到客户端的 -server-key 参数
 		"publicKey":   base64.StdEncoding.EncodeToString(s.PublicKey()),
 		"fingerprint": proto.Fingerprint(s.PublicKey()),
+		"captcha":     s.captchaPublic(c.ctx),
 	}, nil
 }
 
@@ -206,18 +208,28 @@ func (s *Server) finishLogin(c *call, uid int64) (any, error) {
 
 func rpcLogin(s *Server, c *call) (any, error) {
 	var p struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
+		Username     string `json:"username"`
+		Password     string `json:"password"`
+		CaptchaToken string `json:"captchaToken"`
 	}
 	if err := c.bind(&p); err != nil {
 		return nil, err
+	}
+	name := strings.TrimSpace(p.Username)
+	st := s.Lib.Settings(c.ctx)
+	var verifiedCaptcha *captchaChallenge
+	if st.CaptchaEnabled {
+		var err error
+		verifiedCaptcha, err = s.verifyLoginCaptcha(c, st, name, p.CaptchaToken)
+		if err != nil {
+			return nil, err
+		}
 	}
 	// 所有失败计数都是“先记一次再校验，成功后清零”：并发请求不能同时通过“是否已锁定”的检查，
 	// 校验途中客户端断开也不会漏记
 	if !c.ss.reserveLoginAttempt(maxLoginFails) {
 		return nil, errf(api.CodeTooMany, "失败次数过多，请稍后重试")
 	}
-	name := strings.TrimSpace(p.Username)
 	u, err := s.DB.UserByName(c.ctx, name)
 	if errors.Is(err, db.ErrNotFound) {
 		// 不存在的用户名走同样的流程：同样的耗时、同样的锁定规则，不能借此判断用户名是否存在
@@ -252,7 +264,14 @@ func rpcLogin(s *Server, c *call) (any, error) {
 		s.recordLogin(c, u.ID, "password", "disabled")
 		return nil, errf(api.CodeForbidden, "账号已被禁用")
 	}
-	return s.finishLogin(c, u.ID)
+	res, err := s.finishLogin(c, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	if verifiedCaptcha != nil {
+		go s.sendCaptchaFeedback(st, verifiedCaptcha.operation, "completed")
+	}
+	return res, nil
 }
 
 func errAccountLocked() error {

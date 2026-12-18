@@ -22,6 +22,7 @@ type serverSession struct {
 	loginFails    int
 	lastSeen      time.Time
 	rids          map[string]time.Time // 防重放：最近见过的请求 ID
+	captcha       *captchaChallenge    // 当前待核销的登录验证码挑战
 }
 
 // setUser 切换会话身份。身份变化时一律清除解锁状态，防止继承上一个用户的 PIN 解锁。
@@ -53,6 +54,21 @@ func (ss *serverSession) unlocked(now time.Time) bool {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	return now.Before(ss.unlockedUntil)
+}
+
+func (ss *serverSession) setCaptcha(ch *captchaChallenge) {
+	ss.mu.Lock()
+	ss.captcha = ch
+	ss.mu.Unlock()
+}
+
+// takeCaptcha 原子取出并清除当前会话的验证码挑战，确保同一操作不会被并发重放。
+func (ss *serverSession) takeCaptcha() *captchaChallenge {
+	ss.mu.Lock()
+	ch := ss.captcha
+	ss.captcha = nil
+	ss.mu.Unlock()
+	return ch
 }
 
 type sessionStore struct {

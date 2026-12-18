@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue'
-import { state, rpc, toast, toastError, connectionStatus } from '../../store.js'
+import { state, rpc, toast, toastError, connectionStatus, applyCaptcha } from '../../store.js'
 import CopyField from '../../components/CopyField.vue'
 
 const s = ref(null)
@@ -28,6 +28,35 @@ const ipHeader = computed(() => ipMode.value === 'custom' ? customHeader.value.t
 const ipCheck = ref(null)
 const checkingIP = ref(false)
 watch([proxies, ipHeader], () => { ipCheck.value = null })
+
+const pageOrigin = window.location.origin
+const captchaCheck = ref(null)
+const checkingCaptcha = ref(false)
+watch(
+  () => [s.value?.captchaService, s.value?.captchaSite, s.value?.captchaSecret, s.value?.captchaAction],
+  () => { captchaCheck.value = null },
+)
+
+async function testCaptcha() {
+  if (!s.value) return
+  const params = {
+    captchaService: s.value.captchaService || '',
+    captchaSite: s.value.captchaSite || '',
+    captchaSecret: s.value.captchaSecret || '',
+    captchaAction: s.value.captchaAction || '',
+    origin: pageOrigin,
+  }
+  checkingCaptcha.value = true
+  captchaCheck.value = null
+  try {
+    const r = await rpc('admin.settings.testCaptcha', params)
+    captchaCheck.value = { ok: true, ...r }
+  } catch (e) {
+    captchaCheck.value = { ok: false, message: e?.message || String(e) }
+  } finally {
+    checkingCaptcha.value = false
+  }
+}
 
 async function testLoginIP() {
   const params = { trustedProxies: proxies.value, clientIPHeader: ipHeader.value }
@@ -99,6 +128,11 @@ async function save() {
     syncIPMode()
     state.serverName = s.value.serverName
     if (state.me) state.me.keepPageTitle = s.value.keepPageTitle
+    applyCaptcha(
+      s.value.captchaEnabled
+        ? { enabled: true, service: s.value.captchaService, site: s.value.captchaSite }
+        : { enabled: false },
+    )
     toast('设置已保存', 'ok')
   } catch (e) {
     toastError(e)
@@ -261,6 +295,43 @@ async function save() {
         </div>
       </section>
 
+      <section id="captcha" class="card-panel d6">
+        <h2>登录验证码（ProofGate）</h2>
+        <label class="check"><input id="captcha-enabled" v-model="s.captchaEnabled" type="checkbox" /> 启用登录安全验证（工作量证明）</label>
+        <p class="hint sub">接入自部署的 ProofGate（hor1zon777/ProofGate）防护登录接口。开启后，所有账号密码登录均需先通过服务端票据核销，已记住的自动登录不受影响。</p>
+        <div class="field">
+          <label for="captcha-service">ProofGate 服务地址</label>
+          <input id="captcha-service" v-model="s.captchaService" class="input" placeholder="https://proofgate.example.com" spellcheck="false" autocomplete="off" />
+          <span class="hint">只填精确来源（协议、域名与端口，不带路径）。公网须使用 HTTPS，本机调试可使用 <code>http://127.0.0.1:8787</code>。</span>
+        </div>
+        <div class="field">
+          <label for="captcha-site">站点标识（Site Key）</label>
+          <input id="captcha-site" v-model="s.captchaSite" class="input" placeholder="pc_..." spellcheck="false" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="captcha-secret">站点密钥（Secret Key）</label>
+          <input id="captcha-secret" v-model="s.captchaSecret" class="input" type="password" autocomplete="off" placeholder="仅保存在服务端，不会下发给浏览器" />
+          <span class="hint">需具备 <code>challenges</code>、<code>siteverify</code>（以及可选的 <code>feedback</code>）权限。</span>
+        </div>
+        <div class="field">
+          <label for="captcha-action">业务动作（Action）</label>
+          <input id="captcha-action" v-model="s.captchaAction" class="input short" placeholder="login" spellcheck="false" autocomplete="off" />
+          <span class="hint">默认 <code>login</code>，需与 ProofGate 站点里配置的业务动作一致。</span>
+        </div>
+        <p class="hint">请在 ProofGate 站点的「允许来源」中添加当前访问地址 <code>{{ pageOrigin }}</code>；如果也通过本地客户端登录，请一并添加本地客户端地址（例如 <code>http://127.0.0.1:8096</code>）。</p>
+        <div class="row ip-test">
+          <button type="button" class="btn" :disabled="checkingCaptcha || !s.captchaService?.trim() || !s.captchaSite?.trim() || !s.captchaSecret?.trim()" @click="testCaptcha">
+            {{ checkingCaptcha ? '测试中…' : '测试连接' }}
+          </button>
+          <span class="hint">使用上方配置检查服务连通性、密钥权限与来源授权，不会保存，也不消耗配额。</span>
+        </div>
+        <div v-if="captchaCheck" class="ip-result" role="status">
+          <p v-if="captchaCheck.ok" class="hint captcha-ok">连接正常：已验证服务地址 <code>{{ captchaCheck.service }}</code>、当前来源 <code>{{ captchaCheck.origin }}</code> 与动作 <code>{{ captchaCheck.action }}</code> 均已授权。</p>
+          <p v-else class="hint warn">{{ captchaCheck.message }}</p>
+        </div>
+        <p class="hint captcha-tip">保存启用前建议先点击「测试连接」。若因验证服务故障无法登录，可在服务器上执行 <code>veilfin captcha disable</code> 后重启服务端应急关闭。</p>
+      </section>
+
       <section class="card-panel d6">
         <h2>网络</h2>
         <div class="field">
@@ -287,6 +358,10 @@ async function save() {
 .ip-result dd { margin: 0; overflow-wrap: anywhere; }
 .ip-result b { color: var(--accent); }
 #login-ip .ip-result .hint { margin-top: 10px; }
+#captcha .hint { margin: 0; overflow-wrap: anywhere; }
+#captcha .sub { margin: 2px 0 12px 24px; }
+#captcha .captcha-ok { color: var(--accent); }
+#captcha .captcha-tip { margin-top: 12px; }
 h2 { font-size: 16px; margin-bottom: 14px; }
 .short { max-width: 200px; }
 .interval { width: 96px; }

@@ -45,6 +45,7 @@ func init() {
 	})
 	register("admin.settings.set", admin, rpcSettingsSet)
 	register("admin.settings.testLoginIP", admin, rpcTestLoginIP)
+	register("admin.settings.testCaptcha", admin, rpcTestCaptcha)
 	register("admin.stats", admin, rpcStats)
 	register("admin.tags.list", admin, rpcTagsList)
 	register("admin.tags.rename", admin, rpcTagsRename)
@@ -559,6 +560,9 @@ func rpcSettingsSet(s *Server, c *call) (any, error) {
 		if _, err := scraper.NewHTTP(st.ScraperProxy); err != nil {
 			return nil, errf(api.CodeBadRequest, "%v", err)
 		}
+	}
+	if err := normalizeCaptchaSettings(&st); err != nil {
+		return nil, errf(api.CodeBadRequest, "%v", err)
 	}
 	old := s.Lib.Settings(c.ctx)
 	if err := s.Lib.SaveSettings(c.ctx, st); err != nil {

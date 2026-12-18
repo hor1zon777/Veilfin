@@ -91,6 +91,8 @@ type Server struct {
 	ffInfo        string          // 正在使用的 ffmpeg（内置版本或路径），显示在管理后台
 	id            ed25519.PrivateKey
 	keys          *mediacrypt.Keys
+	captchaKey    []byte
+	captchaClient *http.Client
 	DB            *db.DB
 	Lib           *library.Service
 	tc            *transcode.Manager // 播放时转码；没有 ffmpeg 时为 nil
@@ -141,9 +143,10 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		proxies:   proxies,
 		ffInfo:    ffInfo,
 		ctx:       ctx,
-		id:        id,
-		keys:      keys,
-		DB:        d,
+		id:         id,
+		keys:       keys,
+		captchaKey: deriveCaptchaKey(master),
+		DB:         d,
 		Lib:       library.New(ctx, d, ff, filepath.Join(cfg.DataDir, "assets")),
 		sessions:  newSessionStore(),
 		userCache: map[int64]*userAccess{},
@@ -288,7 +291,7 @@ func (s *Server) Handler() http.Handler {
 			}
 		}
 		if s.cfg.Web && !isAPIPath(r.URL.Path) {
-			h.Set("Content-Security-Policy", s.webCSP())
+			h.Set("Content-Security-Policy", s.webCSP(r.Context()))
 			h.Set("X-Frame-Options", "DENY")
 		}
 		mux.ServeHTTP(w, r)
@@ -299,21 +302,31 @@ func isAPIPath(p string) bool {
 	return p == "/h" || p == "/x" || p == "/k" || strings.HasPrefix(p, "/m/") || strings.HasPrefix(p, "/s/")
 }
 
-func (s *Server) webCSP() string {
+func (s *Server) webCSP(ctx context.Context) string {
 	connect := "'self'"
 	if s.cfg.APIBase != "" {
 		connect += " " + s.cfg.APIBase
 	}
-	return "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; " +
-		"connect-src " + connect + "; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+	scriptSrc := "'self'"
+	frameSrc := ""
+	if origin := s.captchaOrigin(ctx); origin != "" {
+		scriptSrc += " " + origin
+		frameSrc = "frame-src " + origin + "; "
+	}
+	return "default-src 'self'; script-src " + scriptSrc + "; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; " +
+		"connect-src " + connect + "; worker-src 'self'; " + frameSrc + "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 }
 
 func (s *Server) webConfig(r *http.Request) []byte {
-	b, _ := json.Marshal(map[string]any{
+	cfg := map[string]any{
 		"mode":    "web",
 		"pubkey":  base64.StdEncoding.EncodeToString(s.PublicKey()),
 		"apiBase": s.cfg.APIBase,
-	})
+	}
+	if origin := s.captchaOrigin(r.Context()); origin != "" {
+		cfg["captchaService"] = origin
+	}
+	b, _ := json.Marshal(cfg)
 	return b
 }
 

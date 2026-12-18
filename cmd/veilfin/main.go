@@ -13,6 +13,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -84,6 +85,7 @@ func usage() {
   veilfin backup  [选项]   加密备份服务端密钥、数据库和图片缓存
   veilfin restore [选项]   从备份恢复
   veilfin user reset-password [选项]   重置用户密码
+  veilfin captcha disable [选项]       紧急关闭登录验证码
 
 使用 "veilfin <命令> -h" 查看各命令的选项。
 `)
@@ -110,6 +112,8 @@ func main() {
 		err = runRestore(args)
 	case "user":
 		err = runUser(args)
+	case "captcha":
+		err = runCaptcha(args)
 	case "version", "-v", "--version":
 		fmt.Println(version)
 		if media.HasEmbedded() {
@@ -492,6 +496,41 @@ func runUser(args []string) error {
 		return err
 	}
 	log.Printf("已重置 %s 的密码，并解除锁定 / 禁用状态", u.Username)
+	return nil
+}
+
+func runCaptcha(args []string) error {
+	if len(args) == 0 || args[0] != "disable" {
+		return errors.New("用法：veilfin captcha disable [-data 数据目录]")
+	}
+	fs := flag.NewFlagSet("captcha", flag.ExitOnError)
+	data := fs.String("data", envOr("VF_DATA", "./data"), "服务端数据目录")
+	fs.Parse(args[1:])
+	d, err := db.Open(db.PathIn(*data))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	ctx := context.Background()
+	raw, err := d.GetSetting(ctx, "config")
+	if err != nil {
+		return err
+	}
+	cfg := map[string]any{}
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			return fmt.Errorf("解析系统设置失败: %w", err)
+		}
+	}
+	cfg["captchaEnabled"] = false
+	out, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	if err := d.SetSetting(ctx, "config", string(out)); err != nil {
+		return err
+	}
+	log.Printf("已关闭登录验证码（重启服务端后生效）")
 	return nil
 }
 
